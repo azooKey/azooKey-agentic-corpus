@@ -11,6 +11,7 @@ const correctionState = ref<'loading' | 'ready' | 'signed_out' | 'not_invited' |
 const selectedBucket = ref<string>()
 let refreshTimer: number | undefined
 let publicRevision = 0
+let personalRevision = 0
 const stats = ref<PublicStats | null>(null)
 const me = ref<PersonalStats | null>(null)
 const loadFailed = ref(false)
@@ -20,9 +21,12 @@ const busy = ref(false)
 const quota = ref(500)
 const agree = ref(false)
 const prompt = ref('')
+const promptTokenId = ref<string>()
+const copied = ref(false)
 const promptField = ref<HTMLTextAreaElement>()
 const feedback = ref('')
 const failed = ref(false)
+const exhaustedToken = computed(() => me.value?.tokens.find(token => token.issued_items >= token.quota))
 const authError = new URLSearchParams(location.search).has('auth_error')
 const formatter = new Intl.NumberFormat('ja-JP')
 const number = (count: number) => formatter.format(count)
@@ -62,9 +66,18 @@ async function api<T>(path: string, body?: object): Promise<T> {
 }
 
 async function refreshMe() {
+  const revision = ++personalRevision
   try {
-    me.value = await api<PersonalStats>('/api/v1/stats/me')
+    const updated = await api<PersonalStats>('/api/v1/stats/me')
+    if (revision !== personalRevision) return
+    me.value = updated
+    if (promptTokenId.value && !updated.tokens.some(token => token.id === promptTokenId.value)) {
+      prompt.value = ''
+      promptTokenId.value = undefined
+      copied.value = false
+    }
   } catch (error) {
+    if (revision !== personalRevision) return
     if (error instanceof RequestError && error.status === 401) {
       me.value = null
       return
@@ -125,7 +138,10 @@ async function refresh() {
 function showError(error: unknown) {
   const messages: Record<string, string> = {
     PILOT_INVITE_REQUIRED: 'この Pilot への参加には招待された GitHub アカウントが必要です。',
-    ACTIVE_TOKEN: '有効なトークンがあります。失効させてから発行してください。',
+    ACTIVE_TOKEN: '有効なトークンがあります。参加状況を更新してください。',
+    ACTIVE_LEASE: '最後のタスクが配布中です。提出または返却が終わってから発行してください。',
+    TOKEN_NOT_FOUND: 'トークンの状態が変わりました。参加状況を更新してください。',
+    TOKEN_QUOTA_REMAINING: 'まだ配布枠が残っています。参加状況を更新してください。',
     TOKEN_ISSUANCE_LIMIT: '1日の発行上限に達しました。時間をおいて試してください。',
     TERMS_CHANGED: '参加条件が更新されました。ページを再読み込みして確認してください。',
     SIGN_IN_REQUIRED: 'セッションが切れました。再度ログインしてください。',
@@ -140,6 +156,7 @@ function showError(error: unknown) {
 }
 
 async function action(callback: () => Promise<void>) {
+  personalRevision++
   busy.value = true
   feedback.value = ''
   failed.value = false
@@ -148,10 +165,11 @@ async function action(callback: () => Promise<void>) {
 
 async function issueToken() {
   const terms = config.value?.terms
-  if (!terms || !agree.value) return
+  const previous = exhaustedToken.value
+  if (!terms || !agree.value || previous?.has_active_lease) return
   await action(async () => {
     const { token, summary } = await api<{ token: string; summary: TokenSummary }>('/api/v1/portal/tokens', {
-      quota: quota.value, accept_terms: true, terms_version: terms.version,
+      quota: quota.value, accept_terms: true, terms_version: terms.version, replace_token_id: previous?.id,
     })
     prompt.value = [
       'azooKey Agentic Corpus の日本語読みチェックに参加してください。',
@@ -160,17 +178,25 @@ async function issueToken() {
       `最大配布件数: ${summary.quota}`,
       'トークンはプロジェクトの API の Authorization ヘッダーだけに送ってください。',
     ].join('\n')
-    if (me.value) me.value = { ...me.value, tokens: [summary] }
-    feedback.value = 'プロンプトを発行しました。'
+    promptTokenId.value = summary.id
+    if (me.value) me.value = { ...me.value, tokens: [{ ...summary, has_active_lease: false }] }
+    agree.value = false
+    copied.value = false
+    feedback.value = previous ? '新しいプロンプトを発行しました。' : 'プロンプトを発行しました。'
   })
 }
 
 async function copyPrompt() {
+  const currentPrompt = prompt.value
   failed.value = false
   try {
-    await navigator.clipboard.writeText(prompt.value)
-    feedback.value = 'プロンプトをコピーしました。'
+    await navigator.clipboard.writeText(currentPrompt)
+    if (prompt.value !== currentPrompt) return
+    copied.value = true
+    feedback.value = ''
   } catch {
+    if (prompt.value !== currentPrompt) return
+    copied.value = false
     promptField.value?.focus()
     promptField.value?.select()
     feedback.value = 'プロンプトを選択しました。コピーしてください。'
@@ -181,6 +207,8 @@ async function revokeToken(id: string) {
   await action(async () => {
     await api('/api/v1/portal/tokens/revoke', { token_id: id })
     prompt.value = ''
+    promptTokenId.value = undefined
+    copied.value = false
     if (me.value) me.value = { ...me.value, tokens: me.value.tokens.filter(token => token.id !== id) }
     feedback.value = 'トークンを失効しました。'
   })
@@ -202,7 +230,9 @@ onMounted(() => {
   }
   void refresh()
   refreshTimer = window.setInterval(() => {
-    if (document.visibilityState === 'visible') void refreshPublic()
+    if (document.visibilityState !== 'visible') return
+    void refreshPublic()
+    if (me.value?.tokens.length && !busy.value) void refreshMe().catch(() => {})
   }, 30_000)
 })
 
@@ -390,26 +420,31 @@ onUnmounted(() => window.clearInterval(refreshTimer))
             <template v-else>
               <div v-for="token in me.tokens" :key="token.id" class="active-token">
                 <div>
-                  <strong>有効なトークン</strong>
+                  <strong>{{ token.issued_items >= token.quota ? '配布上限に到達' : '有効なトークン' }}</strong>
                   <p>{{ number(token.issued_items) }} / {{ number(token.quota) }}件配布済み</p>
                   <p>期限 {{ date(token.expires_at) }}</p>
                 </div>
                 <button class="button secondary" type="button" :disabled="busy" @click="revokeToken(token.id)">失効</button>
               </div>
-              <div v-if="prompt" class="prompt">
+              <div v-if="prompt && !exhaustedToken" class="prompt">
                 <label for="agent-prompt">参加プロンプト</label>
                 <textarea id="agent-prompt" ref="promptField" :value="prompt" rows="6" readonly spellcheck="false"></textarea>
-                <button class="button primary" type="button" @click="copyPrompt">コピーする</button>
+                <button class="button primary" type="button" @click="copyPrompt" aria-live="polite">
+                  <span v-if="copied" aria-hidden="true">✓</span> {{ copied ? 'コピー済み' : 'コピーする' }}
+                </button>
                 <p class="note">トークンは発行時にだけ表示されます。</p>
               </div>
-              <form v-else-if="!me.tokens.length && config.terms" class="issue-form" @submit.prevent="issueToken">
+              <p v-else-if="exhaustedToken?.has_active_lease" class="note">最後のタスクの提出または返却が終わると、再発行できます。</p>
+              <form v-else-if="config.terms && (!me.tokens.length || exhaustedToken)" class="issue-form" @submit.prevent="issueToken">
                 <label for="quota">最大配布件数</label>
                 <input id="quota" v-model.number="quota" type="number" min="1" max="1000" required>
                 <label class="checkbox">
                   <input v-model="agree" type="checkbox" required>
                   <span><a :href="config.terms.url" target="_blank" rel="noopener noreferrer">参加条件</a>に同意する</span>
                 </label>
-                <button class="button primary" type="submit" :disabled="busy || !agree">プロンプトを発行</button>
+                <button class="button primary" type="submit" :disabled="busy || !agree">
+                  {{ exhaustedToken ? 'プロンプトを再発行' : 'プロンプトを発行' }}
+                </button>
                 <p class="note">トークンの有効期限は発行から24時間です。</p>
               </form>
               <p v-else-if="!me.tokens.length">現在、新規トークンの発行は停止しています。</p>

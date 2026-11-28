@@ -317,3 +317,42 @@ test('new agent tokens expire exactly 24 hours after issuance', async t => {
   `, [person.token])
   assert.equal(issued.rows[0].lifetime_seconds, 86400)
 })
+
+test('reissuing an exhausted token preserves the final lease and the issuance limit', async t => {
+  const db = await database()
+  t.after(() => db.pg.close())
+  const { pg, rpc, dataset } = db
+  await rpc('import', dataset, await fixtureRows())
+  await rpc('dataset_policy', dataset, approved)
+  const first = await participant(db, 'inez', 1)
+  const other = await participant(db, 'jack', 1)
+  const nextHash = 'f'.repeat(64)
+  const nextTerms = 'updated-terms'
+  const reissue = () => rpc<{ id: string; quota: number; issued_items: number }>(
+    'token_reissue', first.id, first.token, nextHash, 500, nextTerms)
+  const stats = () => rpc<{ tokens: { id: string; has_active_lease: boolean }[] }>('stats_me', first.id)
+
+  await assert.rejects(rpc('token_reissue', other.id, first.token, nextHash, 500, nextTerms), /TOKEN_NOT_FOUND/)
+  await assert.rejects(reissue(), /TOKEN_QUOTA_REMAINING/)
+  const last = await claim(db, first)
+  assert.equal(last.remaining_quota, 0)
+  assert.equal((await stats()).tokens[0].has_active_lease, true)
+  await assert.rejects(reissue(), /ACTIVE_LEASE/)
+  assert.equal((await submit(db, first, last, randomUUID(), resultsFor(last, { verdict: 'correct' }))).accepted, 1)
+  assert.equal((await stats()).tokens[0].has_active_lease, false)
+
+  await pg.query(`insert into corpus.agent_tokens (contributor_id, secret_hash, quota, terms_version, expires_at, revoked_at)
+    select $1, encode(sha256(i::text::bytea), 'hex'), 1, 'previous', now(), now() from generate_series(1, 3) i`, [first.id])
+  await assert.rejects(reissue(), /TOKEN_ISSUANCE_LIMIT/)
+  assert.equal((await stats()).tokens[0].id, first.token)
+  assert.equal((await claim(db, first)).status, 'quota_exhausted')
+  await pg.query("update corpus.agent_tokens set created_at = now() - interval '25 hours' where contributor_id = $1 and revoked_at is not null", [first.id])
+  const next = await reissue()
+  assert.deepEqual({ quota: next.quota, issued_items: next.issued_items }, { quota: 500, issued_items: 0 })
+  assert.equal((await stats()).tokens[0].id, next.id)
+  await assert.rejects(reissue(), /TOKEN_NOT_FOUND/)
+  await assert.rejects(claim(db, first), /INVALID_TOKEN/)
+  const session = await rpc<{ session_id: string }>('create_session', nextHash, randomUUID(), 'test', '', '', supported)
+  const continued = await rpc<Lease>('claim', nextHash, session.session_id, randomUUID(), 1)
+  assert.notEqual(continued.items[0].sample_id, last.items[0].sample_id)
+})

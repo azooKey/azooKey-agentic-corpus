@@ -99,8 +99,11 @@ async function portalRoute(request: Request, env: Env, headers: Headers, path: s
     const input = await readJson(request, issueRequest)
     if (input.terms_version !== terms.version) throw new ApiError('TERMS_CHANGED', 409)
     const token = newAgentToken()
-    const summary = await rpc<TokenSummary>('token_create', { p_contributor: id,
-      p_hash: await hashToken(token), p_quota: input.quota, p_terms_version: terms.version })
+    const parameters = { p_contributor: id, p_hash: await hashToken(token),
+      p_quota: input.quota, p_terms_version: terms.version }
+    const summary = input.replace_token_id
+      ? await rpc<TokenSummary>('token_reissue', { ...parameters, p_previous: input.replace_token_id })
+      : await rpc<TokenSummary>('token_create', parameters)
     return json({ token, summary }, 201)
   }
   if (path === '/api/v1/portal/tokens/revoke') {
