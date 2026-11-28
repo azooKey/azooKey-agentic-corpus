@@ -10,6 +10,7 @@ export interface Env {
   APP_ORIGIN?: string
   TERMS_VERSION?: string
   TERMS_URL?: string
+  PILOT_GITHUB_IDS?: string
 }
 
 const errors: Record<string, number> = {

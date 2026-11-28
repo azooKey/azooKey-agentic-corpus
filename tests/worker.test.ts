@@ -90,3 +90,37 @@ test('GitHub login and callback use a server-side PKCE cookie; portal mutations 
   assert.ok(result.headers.getSetCookie().some(cookie => cookie.startsWith('azc-session=')))
   assert.equal(result.headers.get('Cache-Control'), 'no-store')
 })
+
+test('pilot invitations use the verified GitHub identity and ignore editable profile claims', async t => {
+  const { contributor } = await import('../worker/auth')
+  const userId = 'e2ca4d2c-597a-4db4-b9d5-4b4535fb2473'
+  const origin = 'https://corpus.example.test'
+  const service = 'https://auth.example.test'
+  const invited = { ...env, APP_ORIGIN: origin, SUPABASE_URL: service,
+    SUPABASE_PUBLISHABLE_KEY: 'test-public-key', SUPABASE_SECRET_KEY: 'test-secret-key',
+    PILOT_GITHUB_IDS: '10, 42' }
+  const encodedSession = Buffer.from(JSON.stringify({
+    access_token: 'test-access-token', refresh_token: 'test-refresh-token',
+    expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: userId },
+  })).toString('base64url')
+  const request = new Request(origin + '/api/v1/stats/me', { headers: { Cookie: 'azc-session=base64-' + encodedSession } })
+  let githubIdentity: string | undefined
+  let rpcCalls = 0
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url)
+    if (url.pathname === '/auth/v1/user') {
+      return Response.json({ id: userId, user_metadata: { provider_id: '42', user_name: 'trial-user' },
+        identities: githubIdentity ? [{ provider: 'github', id: githubIdentity }] : [] })
+    }
+    assert.equal(url.pathname, '/rest/v1/rpc/corpus_ensure_contributor')
+    rpcCalls++
+    return Response.json(userId)
+  })
+  await assert.rejects(contributor(request, invited, new Headers()), /PILOT_INVITE_REQUIRED/)
+  githubIdentity = '41'
+  await assert.rejects(contributor(request, invited, new Headers()), /PILOT_INVITE_REQUIRED/)
+  assert.equal(rpcCalls, 0)
+  githubIdentity = '42'
+  assert.equal(await contributor(request, invited, new Headers()), userId)
+  assert.equal(rpcCalls, 1)
+})

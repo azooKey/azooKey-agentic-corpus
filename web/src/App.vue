@@ -7,6 +7,7 @@ const config = ref<Config | null>(null)
 const stats = ref<PublicStats | null>(null)
 const me = ref<PersonalStats | null>(null)
 const loadFailed = ref(false)
+const pilotInviteRequired = ref(false)
 const publicFailed = ref(false)
 const busy = ref(false)
 const quota = ref(200)
@@ -51,12 +52,18 @@ async function refreshMe() {
       me.value = null
       return
     }
+    if (error instanceof RequestError && error.code === 'PILOT_INVITE_REQUIRED') {
+      pilotInviteRequired.value = true
+      me.value = null
+      return
+    }
     throw error
   }
 }
 
 async function refresh() {
   loadFailed.value = false
+  pilotInviteRequired.value = false
   publicFailed.value = false
   config.value = null
   await Promise.all([
@@ -71,6 +78,7 @@ async function refresh() {
 
 function showError(error: unknown) {
   const messages: Record<string, string> = {
+    PILOT_INVITE_REQUIRED: 'この Pilot への参加には招待された GitHub アカウントが必要です。',
     ACTIVE_TOKEN: '有効なトークンがあります。失効させてから発行してください。',
     TOKEN_ISSUANCE_LIMIT: '1日の発行上限に達しました。時間をおいて試してください。',
     TERMS_CHANGED: '参加条件が更新されました。ページを再読み込みして確認してください。',
@@ -212,6 +220,13 @@ onMounted(refresh)
           <template v-else-if="!config.configured">
             <h3>参加受付の準備中</h3>
             <p>認証とタスク配布が設定されると、ここから参加できます。</p>
+          </template>
+          <template v-else-if="pilotInviteRequired">
+            <h3>招待されたアカウントで参加</h3>
+            <p>この Pilot への参加には招待された GitHub アカウントが必要です。</p>
+            <form method="post" action="/auth/logout">
+              <button class="button secondary" type="submit">ログアウト</button>
+            </form>
           </template>
           <template v-else-if="!me">
             <h3>参加プロンプトを発行</h3>
