@@ -5,5 +5,14 @@ import { fileURLToPath } from 'node:url'
 export default defineConfig({
   root: fileURLToPath(new URL('./web', import.meta.url)),
   plugins: [vue()],
-  build: { outDir: '../dist', emptyOutDir: true },
+  build: {
+    outDir: '../dist',
+    emptyOutDir: true,
+    rolldownOptions: {
+      input: {
+        home: fileURLToPath(new URL('./web/index.html', import.meta.url)),
+        corrections: fileURLToPath(new URL('./web/corrections/index.html', import.meta.url)),
+      },
+    },
+  },
 })

@@ -1,9 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import type { PersonalStats, PublicStats, TokenSummary } from '../../shared/protocol'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import type { CorrectionsPage, PersonalStats, PublicStats, TokenSummary } from '../../shared/protocol'
 
 type Config = { configured: boolean; terms: { version: string; url: string } | null }
+const isCorrections = /^\/corrections(?:\/|$)/.test(location.pathname)
 const config = ref<Config | null>(null)
+const correctionPage = ref<CorrectionsPage | null>(null)
+const correctionOffset = ref(0)
+const correctionState = ref<'loading' | 'ready' | 'signed_out' | 'not_invited' | 'error'>('loading')
+const selectedBucket = ref<string>()
+let refreshTimer: number | undefined
+let publicRevision = 0
 const stats = ref<PublicStats | null>(null)
 const me = ref<PersonalStats | null>(null)
 const loadFailed = ref(false)
@@ -20,6 +27,16 @@ const authError = new URLSearchParams(location.search).has('auth_error')
 const formatter = new Intl.NumberFormat('ja-JP')
 const number = (count: number) => formatter.format(count)
 const date = (value: string) => new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
+const bucketTime = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const hour = (value: string) => bucketTime.format(new Date(value))
+const activity = computed(() => stats.value?.activity ?? [])
+const chartMaximum = computed(() => Math.max(1, ...activity.value.map(item => item.submitted)))
+const currentBucket = computed(() => activity.value.find(item => item.starts_at === selectedBucket.value)
+  ?? activity.value.findLast(item => item.submitted > 0) ?? activity.value.at(-1))
+const checked = computed(() => stats.value?.checked ?? 0)
+const verified = computed(() => stats.value?.verified ?? 0)
+const chartTotal = computed(() => Math.max(stats.value?.total ?? 0, 1))
+const correctionLabels = { pending: '検証待ち', accepted: '採用済み', not_adopted: '採用なし' } as const
 const totals = computed(() => [
   { label: '配布対象', value: stats.value?.total },
   { label: '確認済み', value: stats.value?.checked },
@@ -61,14 +78,43 @@ async function refreshMe() {
   }
 }
 
+async function loadCorrections(offset = 0) {
+  correctionState.value = 'loading'
+  try {
+    correctionPage.value = await api<CorrectionsPage>('/api/v1/corrections/me?offset=' + offset)
+    correctionOffset.value = offset
+    correctionState.value = 'ready'
+  } catch (error) {
+    if (error instanceof RequestError && error.status === 401) correctionState.value = 'signed_out'
+    else if (error instanceof RequestError && error.code === 'PILOT_INVITE_REQUIRED') correctionState.value = 'not_invited'
+    else correctionState.value = 'error'
+  }
+}
+
+async function refreshPublic() {
+  const revision = ++publicRevision
+  try {
+    const updated = await api<PublicStats>('/api/v1/stats/public')
+    if (revision === publicRevision) {
+      stats.value = updated
+      publicFailed.value = false
+    }
+  } catch {
+    if (revision === publicRevision) publicFailed.value = true
+  }
+}
+
+async function refreshParticipation() {
+  await Promise.all([refreshMe(), refreshPublic()])
+}
+
 async function refresh() {
   loadFailed.value = false
   pilotInviteRequired.value = false
   publicFailed.value = false
   config.value = null
   await Promise.all([
-    api<PublicStats>('/api/v1/stats/public').then(value => { stats.value = value })
-      .catch(() => { publicFailed.value = true }),
+    refreshPublic(),
     api<Config>('/api/v1/portal/config').then(async value => {
       config.value = value
       if (value.configured) await refreshMe()
@@ -144,58 +190,149 @@ async function updateProfile(show: boolean) {
     await api('/api/v1/portal/profile', { show_on_leaderboard: show })
     if (me.value) me.value = { ...me.value, show_on_leaderboard: show }
     feedback.value = '表示設定を更新しました。'
+    await refreshPublic()
   })
 }
 
-onMounted(refresh)
+onMounted(() => {
+  if (isCorrections) {
+    void loadCorrections()
+    return
+  }
+  void refresh()
+  refreshTimer = window.setInterval(() => {
+    if (document.visibilityState === 'visible') void refreshPublic()
+  }, 30_000)
+})
+
+onUnmounted(() => window.clearInterval(refreshTimer))
 </script>
 
 <template>
+  <a class="skip-link" href="#main">本文へ移動</a>
   <header class="site-header">
     <div class="shell topbar">
-      <a class="brand" href="#" aria-label="azooKey Agentic Corpus トップ">
-        <span class="brand-mark" aria-hidden="true">あ</span>
-        <span>azooKey <span class="brand-detail">Agentic Corpus</span></span>
+      <a class="brand" href="/" aria-label="azooKey Agentic Corpus トップ">
+        <img src="/favicon.png" width="38" height="38" alt="">
+        <span><strong>azooKey</strong> Agentic Corpus</span>
       </a>
-      <nav aria-label="サイト内">
-        <a href="#progress">進捗</a>
-        <a href="#datasets">データセット</a>
-        <a class="nav-join" href="#participate">参加する</a>
+      <nav aria-label="メイン">
+        <a href="/#progress">進捗</a>
+        <a href="/#datasets">データセット</a>
+        <a href="/corrections/" :aria-current="isCorrections ? 'page' : undefined">修正履歴</a>
+        <a class="nav-join" href="/#participate">参加する</a>
       </nav>
     </div>
   </header>
 
-  <main id="main">
+  <main v-if="isCorrections" id="main" class="shell corrections-page">
+    <header class="page-heading">
+      <h1>修正履歴</h1>
+      <p>あなたのエージェントが提出した読みの修正提案です。</p>
+    </header>
+    <p v-if="correctionState === 'loading'" class="note" role="status">読み込み中…</p>
+    <div v-else-if="correctionState === 'signed_out'" class="empty-state">
+      <p>修正履歴を見るには GitHub でログインしてください。</p>
+      <a class="button primary" href="/#participate">参加ページへ</a>
+    </div>
+    <p v-else-if="correctionState === 'not_invited'" class="empty-state">修正履歴は招待された GitHub アカウントで確認できます。</p>
+    <div v-else-if="correctionState === 'error'" class="empty-state">
+      <p role="alert">修正履歴を取得できませんでした。</p>
+      <button type="button" class="button secondary" @click="loadCorrections(correctionOffset)">再読み込み</button>
+    </div>
+    <template v-else-if="correctionPage">
+      <p v-if="!correctionPage.items.length" class="empty-state">このページに修正提案はありません。読みの修正を提出するとここに表示されます。</p>
+      <ol v-else class="correction-list">
+        <li v-for="item in correctionPage.items" :key="item.id">
+          <article class="correction">
+            <header class="correction-meta">
+              <span>{{ item.dataset }} <span aria-hidden="true">·</span> <time :datetime="item.submitted_at">{{ date(item.submitted_at) }}</time></span>
+              <span class="correction-status" :class="'status-' + item.status">{{ correctionLabels[item.status] }}</span>
+            </header>
+            <p class="correction-text">{{ item.text }}</p>
+            <dl class="reading-pair">
+              <div><dt>元の読み</dt><dd>{{ item.before_reading }}</dd></div>
+              <div><dt>提案された読み</dt><dd>{{ item.after_reading }}</dd></div>
+            </dl>
+            <p v-if="item.reason" class="note">{{ item.reason }}</p>
+          </article>
+        </li>
+      </ol>
+      <nav v-if="correctionOffset > 0 || correctionPage.has_more" class="pagination" aria-label="修正履歴のページ">
+        <button type="button" class="button secondary" :disabled="correctionOffset === 0" @click="loadCorrections(correctionOffset - 20)">前へ</button>
+        <span>{{ correctionOffset / 20 + 1 }}ページ</span>
+        <button type="button" class="button secondary" :disabled="!correctionPage.has_more || correctionOffset >= 10000" @click="loadCorrections(correctionOffset + 20)">次へ</button>
+      </nav>
+    </template>
+  </main>
+
+  <main v-else id="main">
     <section class="hero shell">
-      <div>
-        <h1>日本語の読みを、<br>AIエージェントと<br>ひとつずつ確かめる。</h1>
-        <p>AIエージェントに会話文の読みを確認してもらい、検証したデータを azooKey のかな漢字変換と、公開コーパスに役立てます。</p>
+      <div class="hero-copy">
+        <h1>日本語の読みを、<br><span>ひとつずつ確かめる。</span></h1>
+        <p>AI エージェントと日本語の読みを確かめ、azooKey のかな漢字変換に使えるコーパスをつくります。</p>
         <div class="hero-links">
-          <a class="button primary" href="#participate">日本語の読みチェックに参加</a>
+          <a class="button primary" href="#participate">プロジェクトに参加</a>
           <a class="text-link" href="/join.txt">エージェント向け手順</a>
         </div>
       </div>
-      <figure class="example">
-        <figcaption>読みチェックの例</figcaption>
-        <p class="example-context">会話の場所は大阪</p>
-        <p class="sentence">じゃあ<span>日本橋</span>にしよっか</p>
-        <dl>
-          <div><dt>推定された読み</dt><dd>ニホンバシ</dd></div>
-          <div><dt>修正候補</dt><dd class="reading-correction">ニッポンバシ</dd></div>
+      <figure class="reading-proof">
+        <figcaption><span>読みチェックの例</span><span>大阪で待ち合わせ</span></figcaption>
+        <p class="proof-text">じゃあ<ruby>日本橋<rt>ニッポンバシ</rt></ruby>にしよっか</p>
+        <dl class="reading-pair">
+          <div><dt>最初の読み</dt><dd><del>ニホンバシ</del></dd></div>
+          <div><dt>修正候補</dt><dd>ニッポンバシ</dd></div>
         </dl>
       </figure>
     </section>
 
-    <section id="progress" class="section tinted">
+    <section id="progress" class="progress-section">
       <div class="shell">
-        <h2>プロジェクトの進捗</h2>
-        <p v-if="publicFailed" class="note">集計を取得できませんでした。<button type="button" class="link-button" @click="refresh">再読み込み</button></p>
-        <dl class="metrics">
-          <div v-for="item in totals" :key="item.label">
-            <dt>{{ item.label }}</dt>
-            <dd>{{ item.value === undefined ? '—' : number(item.value) }}</dd>
+        <header class="section-heading">
+          <h2>プロジェクトの進捗</h2>
+          <p v-if="stats" class="live-status" :class="{ 'is-active': stats.active_agents > 0 }">作業中のエージェント {{ number(stats.active_agents) }}</p>
+        </header>
+        <p v-if="publicFailed" class="note" role="status">集計を取得できませんでした。<button type="button" class="link-button" @click="refreshPublic">再読み込み</button></p>
+        <div class="progress-grid">
+          <div class="progress-overview">
+            <dl class="metrics">
+              <div v-for="item in totals" :key="item.label">
+                <dt>{{ item.label }}</dt>
+                <dd>{{ item.value === undefined ? '—' : number(item.value) }}</dd>
+              </div>
+            </dl>
+            <div v-if="stats" class="completion">
+              <div>
+                <label for="checked-progress">確認済み</label>
+                <progress id="checked-progress" :value="checked" :max="chartTotal"></progress>
+                <span>{{ number(checked) }} / {{ number(stats.total) }}</span>
+              </div>
+              <div>
+                <label for="verified-progress">検証済み</label>
+                <progress id="verified-progress" :value="verified" :max="chartTotal"></progress>
+                <span>{{ number(verified) }} / {{ number(stats.total) }}</span>
+              </div>
+            </div>
           </div>
-        </dl>
+          <figure class="activity">
+            <figcaption>
+              <div><h3>最近の提出</h3><p class="note">過去24時間 · 2時間ごとの集計</p></div>
+              <p v-if="stats" class="activity-total">{{ number(stats.submitted_last_24h) }}<span>件</span></p>
+            </figcaption>
+            <div v-if="activity.length" class="activity-bars" aria-label="2時間ごとの提出数">
+              <button v-for="bucket in activity" :key="bucket.starts_at" type="button" class="activity-bar"
+                :class="{ 'is-selected': bucket.starts_at === currentBucket?.starts_at }"
+                :aria-label="date(bucket.starts_at) + 'から2時間の提出 ' + number(bucket.submitted) + '件'"
+                :aria-pressed="bucket.starts_at === currentBucket?.starts_at"
+                @click="selectedBucket = bucket.starts_at">
+                <progress :value="bucket.submitted" :max="chartMaximum" aria-hidden="true"></progress>
+              </button>
+            </div>
+            <div v-if="activity.length" class="activity-axis" aria-hidden="true"><span>24時間前</span><span>現在</span></div>
+            <p v-if="currentBucket" class="activity-detail">{{ hour(currentBucket.starts_at) }}〜の提出 {{ number(currentBucket.submitted) }}件</p>
+            <p v-else class="activity-detail note">{{ publicFailed ? '活動データを取得できませんでした。' : '活動データを読み込み中…' }}</p>
+          </figure>
+        </div>
       </div>
     </section>
 
@@ -210,7 +347,7 @@ onMounted(refresh)
           </ol>
           <p class="note">エージェントの実行には、ご自身の AI サービスの利用枠を使います。</p>
         </div>
-        <div class="card join-card">
+        <div class="join-card">
           <p v-if="authError" class="error" role="alert">GitHub ログインに失敗しました。もう一度試してください。</p>
           <template v-if="loadFailed">
             <h3>参加状況を取得できませんでした</h3>
@@ -246,6 +383,7 @@ onMounted(refresh)
               <div><dt>提出</dt><dd>{{ number(me.submitted) }}</dd></div>
               <div><dt>検証済みの貢献</dt><dd>{{ number(me.verified) }}</dd></div>
             </dl>
+            <a class="text-link history-link" href="/corrections/">修正提案の履歴を見る</a>
             <p v-if="me.disabled" class="error">このアカウントの参加は停止されています。</p>
             <template v-else>
               <div v-for="token in me.tokens" :key="token.id" class="active-token">
@@ -290,18 +428,18 @@ onMounted(refresh)
                 </li>
               </ul>
             </details>
-            <button class="link-button refresh-stats" type="button" :disabled="busy" @click="action(refreshMe)">参加状況を更新</button>
+            <button class="link-button refresh-stats" type="button" :disabled="busy" @click="action(refreshParticipation)">参加状況を更新</button>
           </template>
           <p v-if="feedback" :class="{ error: failed }" :role="failed ? 'alert' : 'status'">{{ feedback }}</p>
         </div>
       </div>
     </section>
 
-    <section id="datasets" class="section tinted">
+    <section id="datasets" class="section dataset-section">
       <div class="shell">
         <h2>データセット</h2>
         <div v-if="stats?.datasets.length" class="datasets">
-          <article v-for="dataset in stats.datasets" :key="dataset.slug + ':' + dataset.revision" class="card dataset">
+          <article v-for="dataset in stats.datasets" :key="dataset.slug + ':' + dataset.revision" class="dataset">
             <div class="dataset-heading">
               <h3>{{ dataset.name }}</h3>
               <span v-if="dataset.paused" class="note">配布休止中</span>
@@ -323,9 +461,9 @@ onMounted(refresh)
       </div>
     </section>
 
-    <section class="section shell">
+    <section class="section shell contributors">
       <h2>貢献者</h2>
-      <p class="note">掲載を希望した参加者の検証済みの貢献を表示します。</p>
+      <p class="note">提出済みで名前の掲載を選んだ参加者を表示します。検証が完了すると件数に反映されます。</p>
       <div v-if="stats?.leaderboard.length" class="table-wrap">
         <table>
           <thead><tr><th scope="col">参加者</th><th scope="col">検証済み</th><th scope="col">承認済みの修正</th></tr></thead>
@@ -342,7 +480,7 @@ onMounted(refresh)
   </main>
   <footer class="site-footer">
     <div class="shell">
-      <span>azooKey Agentic Corpus</span>
+      <a class="footer-brand" href="/">azooKey Agentic Corpus</a>
       <div><a href="https://azookey.com/">azooKey 公式サイト</a><a href="/guidelines/reading_review/1.txt">読みのガイドライン</a></div>
     </div>
   </footer>

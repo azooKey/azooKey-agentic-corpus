@@ -72,10 +72,13 @@ test('license gate, independent verification, idempotency, releases and invalida
   const { pg, rpc, dataset } = db
   await pg.exec('set role anon')
   await assert.rejects(rpc('stats_public'), /permission denied/)
+  await assert.rejects(rpc('corrections_me', randomUUID(), 0), /permission denied/)
   await assert.rejects(pg.query('select * from corpus.samples'), /permission denied/)
   await pg.exec('reset role; set role service_role')
-  assert.deepEqual(await rpc('stats_public'), {
+  const empty = await rpc<{ activity: unknown[]; active_agents: number; submitted_last_24h: number }>('stats_public')
+  assert.deepEqual({ ...empty, activity: empty.activity.length }, {
     total: 0, checked: 0, datasets: [], verified: 0, corrections: 0, leaderboard: [],
+    active_agents: 0, submitted_last_24h: 0, activity: 13,
   })
   await pg.exec('reset role')
   const rows = await fixtureRows()
@@ -98,6 +101,7 @@ test('license gate, independent verification, idempotency, releases and invalida
   assert.equal(lease.task_type, 'reading_review')
   assert.equal(lease.task_version, 1)
   assert.equal(lease.remaining_quota, 1)
+  assert.equal((await rpc<{ active_agents: number }>('stats_public')).active_agents, 1)
   assert.deepEqual(await claim(db, first, 1, request), lease)
   await assert.rejects(claim(db, first), /ACTIVE_LEASE/)
   await assert.rejects(submit(db, independent, lease, randomUUID(), []), /LEASE_NOT_FOUND/)
@@ -111,6 +115,23 @@ test('license gate, independent verification, idempotency, releases and invalida
   const correction = { verdict: 'incorrect', corrected_reading: 'ジャアニッポンバシニシヨッカ' }
   const accepted = resultsFor(lease, correction)
   assert.equal((await submit(db, first, lease, uniqueId, accepted)).accepted, 1)
+  type CorrectionList = { items: { status: string; before_reading: string; after_reading: string }[]; has_more: boolean }
+  assert.deepEqual(await rpc<CorrectionList>('corrections_me', independent.id, 0), { items: [], has_more: false })
+  const listed = await rpc<CorrectionList>('corrections_me', first.id, 0)
+  assert.equal(listed.items[0].status, 'pending')
+  assert.equal(listed.items[0].before_reading, 'ジャアニホンバシニシヨッカ')
+  assert.equal(listed.items[0].after_reading, correction.corrected_reading)
+  await rpc('update_profile', first.id, true)
+  type PublicActivity = { active_agents: number; submitted_last_24h: number;
+    leaderboard: { display_name: string; verified: number; corrections: number }[];
+    activity: { submitted: number }[] }
+  const publicActivity = await rpc<PublicActivity>('stats_public')
+  assert.equal(publicActivity.active_agents, 0)
+  assert.equal(publicActivity.submitted_last_24h, 1)
+  assert.equal(publicActivity.activity.reduce((sum, bucket) => sum + bucket.submitted, 0), 1)
+  assert.deepEqual(publicActivity.leaderboard, [{ display_name: 'alice', verified: 0, corrections: 0 }])
+  await rpc('update_profile', first.id, false)
+  assert.deepEqual((await rpc<PublicActivity>('stats_public')).leaderboard, [])
   assert.deepEqual(await submit(db, first, lease, uniqueId, accepted),
     { accepted: 1, rejected: 0, remaining_quota: 1, status: 'pending_verification' })
   await assert.rejects(submit(db, first, lease, uniqueId, resultsFor(lease, { verdict: 'correct' })), /REQUEST_CONFLICT/)
@@ -132,6 +153,7 @@ test('license gate, independent verification, idempotency, releases and invalida
   assert.deepEqual([stats.total, stats.verified, stats.corrections], [5, 1, 1])
   assert.equal(stats.leaderboard[0].display_name, 'alice')
   assert.equal((await rpc<{ verified: number }>('stats_me', first.id)).verified, 1)
+  assert.equal((await rpc<CorrectionList>('corrections_me', first.id, 0)).items[0].status, 'accepted')
 
   await assert.rejects(rpc('release_create', dataset, 'no-raw', 'corpus'), /EXPORT_NOT_ALLOWED/)
   const manifest = await rpc<{ rows: number }>('release_create', dataset, 'v1', 'diff')

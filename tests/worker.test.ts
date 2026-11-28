@@ -8,10 +8,9 @@ const env: Env = {
   ASSETS: { fetch: async () => new Response('static') },
   API_RATE_LIMIT: { limit: async () => ({ success: true }) },
 }
-const context = { waitUntil() {} }
 
 test('versioned schemas, data normalization, and unconfigured portal', async () => {
-  const result = await worker.fetch(new Request('http://localhost/api/v1/task-definitions'), env, context)
+  const result = await worker.fetch(new Request('http://localhost/api/v1/task-definitions'), env)
   assert.equal(result.status, 200)
   const definitions = await result.json() as Record<string, unknown>[]
   assert.deepEqual(definitions.map(value => [value.task_type, value.version]), [['reading_review', 1]])
@@ -21,9 +20,9 @@ test('versioned schemas, data normalization, and unconfigured portal', async () 
   assert.deepEqual(taskDefinition('reading_review', 1)?.parseResult({ verdict: 'incorrect', corrected_reading: 'にっぽんばし' }),
     { verdict: 'incorrect', corrected_reading: 'ニッポンバシ' })
   assert.throws(() => taskDefinition('reading_review', 1)?.parseResult({ verdict: 'invalid' }))
-  const portal = await worker.fetch(new Request('http://localhost/api/v1/portal/config'), env, context)
+  const portal = await worker.fetch(new Request('http://localhost/api/v1/portal/config'), env)
   assert.deepEqual(await portal.json(), { configured: false, terms: null })
-  const statics = await worker.fetch(new Request('http://localhost/join.txt'), env, context)
+  const statics = await worker.fetch(new Request('http://localhost/join.txt'), env)
   assert.equal(await statics.text(), 'static')
 })
 
@@ -33,12 +32,12 @@ test('the API requires a scoped bearer token and returns machine-readable rate e
   assert.notEqual(token, newAgentToken())
   assert.match(await hashToken(token), /^[\da-f]{64}$/)
   const request = new Request('http://localhost/api/v1/tasks/claim', { method: 'POST' })
-  const rejected = await worker.fetch(request, env, context)
+  const rejected = await worker.fetch(request, env)
   assert.equal(rejected.status, 401)
   assert.deepEqual(await rejected.json(), { error: { code: 'INVALID_TOKEN', retryable: false } })
   const limited = await worker.fetch(request, {
     ...env, API_RATE_LIMIT: { limit: async () => ({ success: false }) },
-  }, context)
+  })
   assert.equal(limited.status, 429)
   assert.equal(limited.headers.get('Retry-After'), '60')
 })
@@ -51,12 +50,12 @@ test('GitHub login and callback use a server-side PKCE cookie; portal mutations 
   const originHeaders = { Origin: production }
   const rejected = await worker.fetch(new Request(production + '/auth/login', {
     method: 'POST', headers: { Origin: 'https://cross-site.example.test' },
-  }), configured, context)
+  }), configured)
   assert.equal(rejected.status, 403)
 
   const login = await worker.fetch(new Request(production + '/auth/login', {
     method: 'POST', headers: originHeaders,
-  }), configured, context)
+  }), configured)
   assert.equal(login.status, 303)
   const authorize = new URL(login.headers.get('Location')!)
   assert.equal(authorize.origin, auth)
@@ -84,7 +83,7 @@ test('GitHub login and callback use a server-side PKCE cookie; portal mutations 
       user: { id: 'e2ca4d2c-597a-4db4-b9d5-4b4535fb2473', aud: 'authenticated' },
     })
   })
-  const result = await worker.fetch(new Request(callback, { headers: { Cookie: header } }), configured, context)
+  const result = await worker.fetch(new Request(callback, { headers: { Cookie: header } }), configured)
   assert.equal(result.headers.get('Location'), '/#participate')
   assert.equal(mock.mock.callCount(), 1)
   assert.ok(result.headers.getSetCookie().some(cookie => cookie.startsWith('azc-session=')))
@@ -123,4 +122,13 @@ test('pilot invitations use the verified GitHub identity and ignore editable pro
   githubIdentity = '42'
   assert.equal(await contributor(request, invited, new Headers()), userId)
   assert.equal(rpcCalls, 1)
+})
+
+test('correction history requires a signed-in contributor', async () => {
+  const configured = { ...env, SUPABASE_URL: 'https://auth.example.test',
+    SUPABASE_PUBLISHABLE_KEY: 'test-publishable-key', SUPABASE_SECRET_KEY: 'test-server-key' }
+  const result = await worker.fetch(new Request('https://corpus.example.test/api/v1/corrections/me'), configured)
+  assert.equal(result.status, 401)
+  assert.equal(result.headers.get('Cache-Control'), 'no-store')
+  assert.deepEqual(await result.json(), { error: { code: 'SIGN_IN_REQUIRED', retryable: false } })
 })

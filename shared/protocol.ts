@@ -56,6 +56,9 @@ export interface PublicStats {
   checked: number
   verified: number
   corrections: number
+  active_agents: number
+  submitted_last_24h: number
+  activity: { starts_at: string; submitted: number }[]
   datasets: {
     slug: string
     name: string
@@ -71,4 +74,19 @@ export interface PublicStats {
     releases: { version: string; created_at: string; mode: 'corpus' | 'diff'; url: string }[]
   }[]
   leaderboard: { display_name: string; verified: number; corrections: number }[]
+}
+
+
+export interface CorrectionsPage {
+  items: {
+    id: string
+    submitted_at: string
+    dataset: string
+    text: string
+    before_reading: string
+    after_reading: string
+    reason: string | null
+    status: 'pending' | 'accepted' | 'not_adopted'
+  }[]
+  has_more: boolean
 }

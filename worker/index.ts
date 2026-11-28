@@ -76,9 +76,18 @@ async function agentRoute(request: Request, env: Env, path: string) {
 
 async function portalRoute(request: Request, env: Env, headers: Headers, path: string) {
   const rpc = rpcClient(env)
-  if (request.method === 'GET' && path === '/api/v1/stats/me') {
+  if (request.method === 'GET' && ['/api/v1/stats/me', '/api/v1/corrections/me'].includes(path)) {
     const id = await contributor(request, env, headers)
-    return json(await rpc<PersonalStats>('stats_me', { p_contributor: id }))
+    if (path === '/api/v1/stats/me') {
+      return json(await rpc<PersonalStats>('stats_me', { p_contributor: id }))
+    }
+    if (path === '/api/v1/corrections/me') {
+      const offset = new URL(request.url).searchParams.get('offset') ?? '0'
+      if (!/^(0|[1-9]\d{0,4})$/.test(offset) || Number(offset) > 10000) {
+        throw new ApiError('INVALID_INPUT', 400)
+      }
+      return json(await rpc('corrections_me', { p_contributor: id, p_offset: Number(offset) }))
+    }
   }
   if (request.method !== 'POST') throw new ApiError('METHOD_NOT_ALLOWED', 405)
   checkOrigin(request, env)
@@ -105,20 +114,12 @@ async function portalRoute(request: Request, env: Env, headers: Headers, path: s
   throw new ApiError('NOT_FOUND', 404)
 }
 
-type Context = { waitUntil(promise: Promise<unknown>): void }
-
-async function publicStats(request: Request, env: Env, context: Context, datasetsOnly: boolean) {
-  const cache = (globalThis.caches as (CacheStorage & { default?: Cache }) | undefined)?.default
-  const cacheKey = new Request(new URL('/api/v1/stats/public', request.url))
-  const cached = await cache?.match(cacheKey)
-  const stats = cached ? await cached.json() : await rpcClient(env)('stats_public')
-  if (!cached && cache) {
-    context.waitUntil(cache.put(cacheKey, json(stats, 200, 'public, max-age=60')).catch(() => {}))
-  }
-  return json(datasetsOnly ? (stats as { datasets: unknown }).datasets : stats, 200, 'public, max-age=60')
+async function publicStats(env: Env, datasetsOnly: boolean) {
+  const stats = await rpcClient(env)<{ datasets: unknown }>('stats_public')
+  return json(datasetsOnly ? stats.datasets : stats)
 }
 
-async function route(request: Request, env: Env, context: Context, headers: Headers) {
+async function route(request: Request, env: Env, headers: Headers) {
   const { pathname } = new URL(request.url)
   if (pathname.startsWith('/auth/')) {
     if (pathname === '/auth/callback' && request.method === 'GET') return authAction(request, env, headers, pathname)
@@ -142,9 +143,9 @@ async function route(request: Request, env: Env, context: Context, headers: Head
       terms: participationTerms(env) })
   }
   if (['/api/v1/stats/public', '/api/v1/datasets'].includes(pathname) && request.method === 'GET') {
-    return publicStats(request, env, context, pathname.endsWith('/datasets'))
+    return publicStats(env, pathname.endsWith('/datasets'))
   }
-  if (pathname === '/api/v1/stats/me' || pathname.startsWith('/api/v1/portal/')) {
+  if (['/api/v1/stats/me', '/api/v1/corrections/me'].includes(pathname) || pathname.startsWith('/api/v1/portal/')) {
     return portalRoute(request, env, headers, pathname)
   }
   if (pathname === '/api/v1/sessions' || pathname.startsWith('/api/v1/tasks/')) return agentRoute(request, env, pathname)
@@ -152,11 +153,11 @@ async function route(request: Request, env: Env, context: Context, headers: Head
 }
 
 export default {
-  async fetch(request: Request, env: Env, context: Context): Promise<Response> {
+  async fetch(request: Request, env: Env): Promise<Response> {
     const headers = new Headers()
     let response: Response
     try {
-      response = await route(request, env, context, headers)
+      response = await route(request, env, headers)
     } catch (error) {
       if (!(error instanceof ApiError)) console.error('Unexpected request error', error instanceof Error ? error.name : 'unknown')
       response = errorResponse(error)
