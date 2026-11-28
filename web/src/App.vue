@@ -566,7 +566,11 @@ onUnmounted(() => window.clearInterval(refreshTimer))
   <footer class="site-footer">
     <div class="shell">
       <a class="footer-brand" href="/">azooKey Agentic Corpus</a>
-      <div><a href="https://azookey.com/">azooKey 公式サイト</a><a href="/guidelines/reading_review/1.txt">読みのガイドライン</a></div>
+      <div>
+        <a href="https://azookey.com/">azooKey 公式サイト</a>
+        <a href="https://github.com/azooKey/azooKey-agentic-corpus">GitHub リポジトリ</a>
+        <a href="/guidelines/reading_review/1.txt">読みのガイドライン</a>
+      </div>
     </div>
   </footer>
 </template>
