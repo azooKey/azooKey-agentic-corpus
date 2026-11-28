@@ -167,6 +167,17 @@ async function route(request: Request, env: Env, headers: Headers) {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url)
+    const secure = url.protocol === 'https:'
+    if (!secure && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+      const agent = url.pathname === '/api/v1/sessions' || url.pathname.startsWith('/api/v1/tasks/')
+      if (agent || request.headers.has('Authorization') || !['GET', 'HEAD'].includes(request.method)) {
+        return errorResponse(new ApiError('HTTPS_REQUIRED', 403))
+      }
+      url.protocol = 'https:'
+      url.port = ''
+      return new Response(null, { status: 308, headers: { Location: url.href } })
+    }
     const headers = new Headers()
     let response: Response
     try {
@@ -176,10 +187,11 @@ export default {
       response = errorResponse(error)
     }
     const cookies = headers.getSetCookie()
-    if (!cookies.length) return response
+    if (!secure && !cookies.length) return response
     const next = new Response(response.body, response)
+    if (secure) next.headers.set('Strict-Transport-Security', 'max-age=31536000')
     for (const cookie of cookies) next.headers.append('Set-Cookie', cookie)
-    next.headers.set('Cache-Control', 'no-store')
+    if (cookies.length) next.headers.set('Cache-Control', 'no-store')
     return next
   },
 }

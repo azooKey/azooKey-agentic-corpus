@@ -134,3 +134,22 @@ test('correction history requires a signed-in contributor', async () => {
   assert.equal(result.headers.get('Cache-Control'), 'no-store')
   assert.deepEqual(await result.json(), { error: { code: 'SIGN_IN_REQUIRED', retryable: false } })
 })
+
+test('only HTTPS reaches the production site or agent router', async () => {
+  const http = 'http://corpus.example.test'
+  const page = await worker.fetch(new Request(http + '/guide?lang=ja'), env)
+  assert.equal(page.status, 308)
+  assert.equal(page.headers.get('Location'), 'https://corpus.example.test/guide?lang=ja')
+  assert.equal(await page.text(), '')
+  const agent = await worker.fetch(new Request(http + '/api/v1/sessions', { method: 'POST' }), env)
+  assert.equal(agent.status, 403)
+  assert.deepEqual(await agent.json(), { error: { code: 'HTTPS_REQUIRED', retryable: false } })
+  const api = await worker.fetch(new Request(http + '/api/v1/datasets'), env)
+  assert.equal(api.headers.get('Location'), 'https://corpus.example.test/api/v1/datasets')
+  const staticFile = await worker.fetch(new Request('https://corpus.example.test/'), env)
+  assert.equal(await staticFile.text(), 'static')
+  assert.equal(staticFile.headers.get('Strict-Transport-Security'), 'max-age=31536000')
+  const local = await worker.fetch(new Request('http://127.0.0.1:8787/'), env)
+  assert.equal(local.status, 200)
+  assert.equal(local.headers.get('Strict-Transport-Security'), null)
+})
