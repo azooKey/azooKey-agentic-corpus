@@ -6,6 +6,7 @@ import type { CorrectionsPage, PersonalStats, PublicStats, TokenSummary } from '
 
 type Config = { configured: boolean; terms: { version: string; url: string } | null }
 const isCorrections = /^\/corrections(?:\/|$)/.test(location.pathname)
+const isPublication = /^\/publication(?:\/|$)/.test(location.pathname)
 const config = ref<Config | null>(null)
 const correctionPage = ref<CorrectionsPage | null>(null)
 const correctionOffset = ref(0)
@@ -232,9 +233,9 @@ async function updateProfile(show: boolean) {
 }
 
 onMounted(() => {
-  if (isCorrections) {
+  if (isCorrections || isPublication) {
     void loadConfig().catch(() => {})
-    void loadCorrections()
+    if (isCorrections) void loadCorrections()
     return
   }
   void refresh()
@@ -302,6 +303,35 @@ onUnmounted(() => window.clearInterval(refreshTimer))
         <button type="button" class="button secondary" :disabled="!correctionPage.has_more || correctionOffset >= 10000" @click="loadCorrections(correctionOffset + 20)">次へ</button>
       </nav>
     </template>
+  </main>
+
+  <main v-else-if="isPublication" id="main" class="shell publication-page">
+    <header class="page-heading">
+      <h1>データ公開の流れ</h1>
+    </header>
+    <section class="publication-section">
+      <h2>データセットの出典</h2>
+      <p>日本語 Wikipedia の記事ダンプから文を抜き出し、機械で初期読みを付けています。公開する各修正には記事の固定版へのリンクがあり、出典の文と執筆者をたどれます。</p>
+      <div class="publication-links">
+        <a class="text-link" href="https://dumps.wikimedia.org/jawiki/" rel="noreferrer">日本語 Wikipedia のデータダンプ</a>
+        <a class="text-link" href="https://creativecommons.org/licenses/by-sa/4.0/deed.ja" rel="noreferrer">CC BY-SA 4.0（表示・継承）</a>
+      </div>
+    </section>
+    <section class="publication-section">
+      <h2>確認済みと検証済み</h2>
+      <dl class="publication-states">
+        <div><dt>確認済み</dt><dd>初期読みについて、少なくとも1件の判定が提出された文です。「修正なし」も含みます。</dd></div>
+        <div><dt>検証済み</dt><dd>別々の参加者の判定が一致して確定した文です。修正案は修正後の読みまで照合します。食い違った場合は、運営レビューで結果を確定できます。</dd></div>
+      </dl>
+      <p>修正・保留・判定対象外に加え、「修正なし」の一部も2回目の確認に回します。</p>
+    </section>
+    <section class="publication-section">
+      <h2>Hugging Face での公開</h2>
+      <p>公開対象の修正案は、検証待ち・レビュー中の状態を付けて <code>pending.jsonl</code> に掲載します。採用された修正は <code>data.jsonl</code> に移ります。</p>
+      <div class="publication-links">
+        <a class="text-link" href="https://huggingface.co/datasets/Miwa-Keita/azooKey-agentic-corpus" rel="noreferrer">Hugging Face で公開データセットを見る</a>
+      </div>
+    </section>
   </main>
 
   <main v-else id="main">
@@ -509,7 +539,10 @@ onUnmounted(() => window.clearInterval(refreshTimer))
 
     <section id="datasets" class="section dataset-section">
       <div class="shell">
-        <h2>データセット</h2>
+        <header class="section-heading dataset-section-heading">
+          <h2>データセット</h2>
+          <a class="text-link" href="/publication/">出典と公開の流れ</a>
+        </header>
         <div v-if="stats?.datasets.length" class="datasets">
           <article v-for="dataset in stats.datasets" :key="dataset.slug + ':' + dataset.revision" class="dataset">
             <div class="dataset-heading">
@@ -520,7 +553,6 @@ onUnmounted(() => window.clearInterval(refreshTimer))
             <p>{{ number(dataset.checked) }} / {{ number(dataset.total) }} 件確認</p>
             <progress v-if="dataset.total > 0" :value="dataset.checked" :max="dataset.total" :aria-label="dataset.name + ' の確認件数'"></progress>
             <p class="note">{{ number(dataset.verified) }} 件検証済み</p>
-            <p class="note">{{ dataset.attribution }}</p>
             <a class="text-link" :href="dataset.source_url" rel="noreferrer">配布元</a>
             <ul v-if="dataset.corrections_url || dataset.releases.length" class="releases">
               <li v-if="dataset.corrections_url"><a :href="dataset.corrections_url" rel="noreferrer">修正差分を Hugging Face で見る</a></li>
@@ -575,6 +607,7 @@ onUnmounted(() => window.clearInterval(refreshTimer))
         <a href="https://azookey.com/">azooKey 公式サイト</a>
         <a href="https://github.com/azooKey/azooKey-agentic-corpus">GitHub リポジトリ</a>
         <a href="/guidelines/reading_review/1.txt">読みのガイドライン</a>
+        <a href="/publication/" :aria-current="isPublication ? 'page' : undefined">公開の流れ</a>
         <a :href="config?.terms?.url ?? '/participation.txt'">参加条件</a>
       </div>
     </div>
