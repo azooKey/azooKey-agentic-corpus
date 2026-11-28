@@ -210,3 +210,43 @@ test('claim can distribute a new version and non-reading input without a lease s
   assert.equal(fresh.task_type, 'future_task')
   assert.deepEqual(fresh.items[0].input, { style: '短い会話', constraints: { turns: 4 } })
 })
+
+test('invalidating the initial annotation requeues it before its pending verification', async t => {
+  const db = await database()
+  t.after(() => db.pg.close())
+  const { pg, rpc, dataset } = db
+  await rpc('import', dataset, await fixtureRows())
+  await rpc('dataset_policy', dataset, approved)
+  const initial = await participant(db, 'hannah', 2)
+  const lease = await claim(db, initial)
+  const sampleId = lease.items[0].sample_id
+  const result = { verdict: 'incorrect', corrected_reading: 'ジャアニッポンバシニシヨッカ' }
+  await submit(db, initial, lease, randomUUID(), resultsFor(lease, result))
+  await rpc('disable_contributor', initial.id, 'invalidate before verification')
+
+  const replacement = await participant(db, 'ines', 200)
+  const request = randomUUID()
+  const batch = await claim(db, replacement, 20, request)
+  assert.equal(batch.items.length, 6)
+  assert.equal(new Set(batch.items.map(item => item.sample_id)).size, batch.items.length)
+  assert.deepEqual(await claim(db, replacement, 20, request), batch)
+  assert.equal(batch.remaining_quota, 194)
+
+  const items = await pg.query<{ round: number }>(`
+    select work.round from corpus.lease_items item
+    join corpus.work_items work on work.id = item.work_item_id
+    where item.lease_id = $1 and item.sample_id = $2
+  `, [batch.lease_id, sampleId])
+  assert.deepEqual(items.rows, [{ round: 0 }])
+  await submit(db, replacement, batch, randomUUID(), [{ sample_id: sampleId, result }])
+
+  const verifier = await participant(db, 'jules', 2)
+  const verification = await claim(db, verifier)
+  assert.equal(verification.items[0].sample_id, sampleId)
+  const round = await pg.query<{ round: number }>(`
+    select work.round from corpus.lease_items item
+    join corpus.work_items work on work.id = item.work_item_id
+    where item.lease_id = $1
+  `, [verification.lease_id])
+  assert.deepEqual(round.rows, [{ round: 1 }])
+})
