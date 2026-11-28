@@ -79,3 +79,37 @@ Hugging Face のデータセット設定で Trusted Publisher を作成し、Git
 
 DB のバックアップには通常の Supabase の手順を使います。エクスポートは成果物の公開・学習連携用です。[Supabase のバックアップ手順](https://supabase.com/docs/guides/platform/backups)
 
+## 日本語 Wikipedia の準備
+
+`scripts/prepare_jawiki.py` は、手元の日本語 Wikipedia 記事 XML ダンプから
+冒頭の本文を抜粋し、日本語の語句に続く空の丸括弧を除きます。1記事につき最大3文を選び、記事版の固定リンクを
+`source_group_id` に保存します。各ダンプから指定件数を取ります。
+
+実行環境は Python と `mwparserfromhell` です。まず、読み付けに渡す候補を抽出します。
+読みが作れない候補も見込み、最終件数より多めに抽出します。
+
+```sh
+python scripts/prepare_jawiki.py extract --count 12000 \
+  --output private/jawiki/candidates.jsonl /path/to/jawiki-*articles*.bz2
+```
+
+任意の読み付け環境から、候補と同じ `source_id`・`text` と、初期読み `reading` を
+持つ JSONL を用意します。読みを作れない候補は省略できます。
+
+```json
+{"source_id":"123:456:abcdef0123456789","text":"日本語の原文。","reading":"ニホンゴノゲンブン。"}
+```
+
+`assemble` は原文と ID の一致を確認し、読みを正規化します。各ダンプから同程度の件数を
+採用し、取り込み用の JSONL を出力します。読み付けの方式・版・シード、元ファイル名、
+成果物のハッシュはデータセットの作成記録に残します。
+
+```sh
+python scripts/prepare_jawiki.py assemble --count 10000 \
+  --candidates private/jawiki/candidates.jsonl --readings private/jawiki/readings.jsonl \
+  --output private/jawiki/samples.jsonl
+```
+
+データセットには日本語版 Wikipedia の執筆者を帰属先として記録し、
+抜粋に初期読みを追加したことと、各文の固定版を示します。
+[Wikimedia の利用規約](https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use)・[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
