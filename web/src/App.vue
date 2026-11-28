@@ -124,6 +124,10 @@ async function refreshParticipation() {
   await Promise.all([refreshMe(), refreshPublic()])
 }
 
+async function loadConfig() {
+  config.value = await api<Config>('/api/v1/portal/config')
+}
+
 async function refresh() {
   loadFailed.value = false
   pilotInviteRequired.value = false
@@ -131,9 +135,8 @@ async function refresh() {
   config.value = null
   await Promise.all([
     refreshPublic(),
-    api<Config>('/api/v1/portal/config').then(async value => {
-      config.value = value
-      if (value.configured) await refreshMe()
+    loadConfig().then(async () => {
+      if (config.value?.configured) await refreshMe()
     }).catch(() => { loadFailed.value = true }),
   ])
 }
@@ -230,6 +233,7 @@ async function updateProfile(show: boolean) {
 
 onMounted(() => {
   if (isCorrections) {
+    void loadConfig().catch(() => {})
     void loadCorrections()
     return
   }
@@ -414,8 +418,9 @@ onUnmounted(() => window.clearInterval(refreshTimer))
           <template v-else-if="!me">
             <h3>参加プロンプトを発行</h3>
             <p v-if="!config.terms">現在、新規トークンの発行は停止しています。</p>
-            <form method="post" action="/auth/login">
+            <form class="login-actions" method="post" action="/auth/login">
               <button class="button primary" type="submit">GitHub でログイン</button>
+              <a v-if="config.terms" class="text-link" :href="config.terms.url">参加条件を読む</a>
             </form>
           </template>
           <template v-else>
@@ -570,6 +575,7 @@ onUnmounted(() => window.clearInterval(refreshTimer))
         <a href="https://azookey.com/">azooKey 公式サイト</a>
         <a href="https://github.com/azooKey/azooKey-agentic-corpus">GitHub リポジトリ</a>
         <a href="/guidelines/reading_review/1.txt">読みのガイドライン</a>
+        <a :href="config?.terms?.url ?? '/participation.txt'">参加条件</a>
       </div>
     </div>
   </footer>

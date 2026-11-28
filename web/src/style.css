@@ -114,6 +114,7 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 2px; }
 .steps li::marker { color: var(--accent); font-weight: 650; }
 .join-card { min-width: 0; padding: 1rem 1.3rem 1.15rem; border: 1px solid var(--line); border-radius: 7px; }
 .join-card p, .join-card form { margin-top: .6rem; }
+.login-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem .9rem; }
 .join-card > :first-child { margin-top: 0; }
 .account-heading, .active-token, .dataset-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem .85rem; }
 .account-heading form { margin-top: 0; }
