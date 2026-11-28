@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { maxTokenQuota } from '../../shared/limits'
 import type { CorrectionsPage, PersonalStats, PublicStats, TokenSummary } from '../../shared/protocol'
 
 type Config = { configured: boolean; terms: { version: string; url: string } | null }
@@ -18,7 +19,9 @@ const loadFailed = ref(false)
 const pilotInviteRequired = ref(false)
 const publicFailed = ref(false)
 const busy = ref(false)
-const quota = ref(500)
+const quotaPresets = [10, 200, 500, 2_000] as const
+const quotaChoice = ref<(typeof quotaPresets)[number] | 'custom'>(500)
+const customQuota = ref<number | ''>(500)
 const agree = ref(false)
 const prompt = ref('')
 const promptTokenId = ref<string>()
@@ -166,10 +169,12 @@ async function action(callback: () => Promise<void>) {
 async function issueToken() {
   const terms = config.value?.terms
   const previous = exhaustedToken.value
+  const quota = quotaChoice.value === 'custom' ? Number(customQuota.value) : quotaChoice.value
+  if (!Number.isInteger(quota) || quota < 1 || quota > maxTokenQuota) return
   if (!terms || !agree.value || previous?.has_active_lease) return
   await action(async () => {
     const { token, summary } = await api<{ token: string; summary: TokenSummary }>('/api/v1/portal/tokens', {
-      quota: quota.value, accept_terms: true, terms_version: terms.version, replace_token_id: previous?.id,
+      quota, accept_terms: true, terms_version: terms.version, replace_token_id: previous?.id,
     })
     prompt.value = [
       'azooKey Agentic Corpus の日本語読みチェックに参加してください。',
@@ -448,8 +453,23 @@ onUnmounted(() => window.clearInterval(refreshTimer))
               </div>
               <p v-else-if="exhaustedToken?.has_active_lease" class="note">最後のタスクの提出または返却が終わると、再発行できます。</p>
               <form v-else-if="config.terms && (!me.tokens.length || exhaustedToken)" class="issue-form" @submit.prevent="issueToken">
-                <label for="quota">最大配布件数</label>
-                <input id="quota" v-model.number="quota" type="number" min="1" max="1000" required>
+                <fieldset class="quota-picker">
+                  <legend>最大配布件数</legend>
+                  <div class="quota-options">
+                    <label v-for="preset in quotaPresets" :key="preset">
+                      <input v-model="quotaChoice" type="radio" name="quota-option" :value="preset">
+                      {{ number(preset) }}件
+                    </label>
+                    <label>
+                      <input v-model="quotaChoice" type="radio" name="quota-option" value="custom">
+                      カスタム
+                    </label>
+                  </div>
+                  <label v-if="quotaChoice === 'custom'" class="custom-quota">
+                    <span>件数（1〜{{ number(maxTokenQuota) }}）</span>
+                    <input v-model.number="customQuota" type="number" min="1" :max="maxTokenQuota" step="1" required>
+                  </label>
+                </fieldset>
                 <label class="checkbox">
                   <input v-model="agree" type="checkbox" required>
                   <span><a :href="config.terms.url" target="_blank" rel="noopener noreferrer">参加条件</a>に同意する</span>

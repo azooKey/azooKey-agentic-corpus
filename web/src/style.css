@@ -123,6 +123,13 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 2px; }
 .active-token, .profile, details { border-top: 1px solid var(--line); padding-top: .8rem; margin-top: .82rem; }
 .active-token p { margin-top: 0; font-size: .875rem; color: var(--muted); }
 .issue-form, .prompt { display: grid; justify-items: start; gap: .65rem; }
+.quota-picker { width: 100%; min-width: 0; border: 0; margin: 0; padding: 0; }
+.quota-picker legend { margin-bottom: .4rem; padding: 0; }
+.quota-options { display: flex; flex-wrap: wrap; gap: .35rem; }
+.quota-options label { display: inline-flex; align-items: center; gap: .32rem; padding: .3rem .48rem; border: 1px solid var(--line); border-radius: 5px; font-size: .875rem; cursor: pointer; }
+.quota-options label:has(:checked) { border-color: var(--accent); background: var(--paper); color: var(--accent); }
+.quota-options input { margin: 0; accent-color: var(--accent); }
+.custom-quota { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; margin-top: .55rem; font-size: .875rem; }
 .active-token + .issue-form, .prompt { margin-top: .8rem; }
 input[type='number'], textarea { color: var(--ink); border: 1px solid #c8b8be; border-radius: 5px; padding: .37rem .6rem; }
 input[type='number'] { width: 8rem; }

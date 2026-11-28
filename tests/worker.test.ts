@@ -3,6 +3,7 @@ import test from 'node:test'
 import worker from '../worker/index'
 import { hashToken, newAgentToken, type Env } from '../worker/database'
 import { normalizeReading, taskDefinition } from '../shared/tasks'
+import { issueRequest } from '../shared/protocol'
 
 const env: Env = {
   ASSETS: { fetch: async () => new Response('static') },
@@ -180,4 +181,11 @@ test('both public stats endpoints share a canonical edge snapshot and its expira
   const datasets = await worker.fetch(new Request(origin + '/api/v1/datasets?also=ignored'), configured, ctx)
   assert.deepEqual(await datasets.json(), stats.datasets)
   assert.equal(rpcCalls, 1)
+})
+
+
+test('token issuance accepts presets and custom counts through 100,000', () => {
+  const input = { accept_terms: true, terms_version: 'test' }
+  for (const quota of [1, 10, 200, 500, 2_000, 100_000]) assert.equal(issueRequest.parse({ ...input, quota }).quota, quota)
+  for (const quota of [0, 1.5, 100_001]) assert.equal(issueRequest.safeParse({ ...input, quota }).success, false)
 })

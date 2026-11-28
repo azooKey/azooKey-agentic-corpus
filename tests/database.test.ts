@@ -328,8 +328,8 @@ test('reissuing an exhausted token preserves the final lease and the issuance li
   const other = await participant(db, 'jack', 1)
   const nextHash = 'f'.repeat(64)
   const nextTerms = 'updated-terms'
-  const reissue = () => rpc<{ id: string; quota: number; issued_items: number }>(
-    'token_reissue', first.id, first.token, nextHash, 500, nextTerms)
+  const reissue = (quota = 100_000) => rpc<{ id: string; quota: number; issued_items: number }>(
+    'token_reissue', first.id, first.token, nextHash, quota, nextTerms)
   const stats = () => rpc<{ tokens: { id: string; has_active_lease: boolean }[] }>('stats_me', first.id)
 
   await assert.rejects(rpc('token_reissue', other.id, first.token, nextHash, 500, nextTerms), /TOKEN_NOT_FOUND/)
@@ -347,8 +347,10 @@ test('reissuing an exhausted token preserves the final lease and the issuance li
   assert.equal((await stats()).tokens[0].id, first.token)
   assert.equal((await claim(db, first)).status, 'quota_exhausted')
   await pg.query("update corpus.agent_tokens set created_at = now() - interval '25 hours' where contributor_id = $1 and revoked_at is not null", [first.id])
+  await assert.rejects(reissue(100_001), /agent_tokens_quota_check/)
+  assert.equal((await stats()).tokens[0].id, first.token)
   const next = await reissue()
-  assert.deepEqual({ quota: next.quota, issued_items: next.issued_items }, { quota: 500, issued_items: 0 })
+  assert.deepEqual({ quota: next.quota, issued_items: next.issued_items }, { quota: 100_000, issued_items: 0 })
   assert.equal((await stats()).tokens[0].id, next.id)
   await assert.rejects(reissue(), /TOKEN_NOT_FOUND/)
   await assert.rejects(claim(db, first), /INVALID_TOKEN/)

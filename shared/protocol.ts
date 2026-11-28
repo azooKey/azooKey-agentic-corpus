@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { maxTokenQuota } from './limits'
 import { capability, sampleId } from './tasks'
 
 export const sessionRequest = z.strictObject({
@@ -17,7 +18,7 @@ export const claimRequest = z.strictObject({
 
 export const leaseRequest = z.strictObject({ lease_id: z.uuid() })
 export const issueRequest = z.strictObject({
-  quota: z.number().int().min(1).max(1000),
+  quota: z.number().int().min(1).max(maxTokenQuota),
   accept_terms: z.literal(true),
   replace_token_id: z.uuid().optional(),
   terms_version: z.string().max(100),
