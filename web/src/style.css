@@ -177,6 +177,18 @@ thead th { color: var(--muted); font-size: .875rem; }
 .publication-links { display: flex; flex-wrap: wrap; gap: .35rem 1rem; margin-top: .65rem; }
 .publication-states { display: grid; gap: .6rem; margin-bottom: .7rem; }
 .publication-states dt { font-weight: 670; color: var(--accent); }
+.guide-nav { margin-top: .7rem; gap: .3rem 1rem; }
+.guide-rules { margin: 0; padding-left: 1.25rem; }
+.guide-rules li + li { margin-top: .35rem; }
+.guide-rules li::marker { color: var(--accent); }
+.guide-verdicts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
+.guide-verdicts > div { padding: .7rem .85rem; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); }
+.guide-verdicts dt { color: var(--accent); font-weight: 670; }
+.guide-verdicts dt code { margin-left: .3em; color: var(--muted); font-size: .8em; font-weight: 450; }
+.guide-verdicts dd { margin-top: .22rem; overflow-wrap: anywhere; }
+.guide-examples { margin: 0; padding-left: 1.25rem; }
+.guide-examples > li + li { margin-top: .65rem; }
+.guide-result { display: flex; flex-wrap: wrap; gap: .22rem .65rem; margin-top: .22rem; color: var(--accent); overflow-wrap: anywhere; }
 .page-heading { margin-bottom: 1.7rem; }
 .page-heading h1 { font-size: clamp(2rem, 5.4vw, 3.5rem); }
 .page-heading p { margin-top: .7rem; color: var(--muted); }
@@ -211,7 +223,7 @@ thead th { color: var(--muted); font-size: .875rem; }
   .topbar nav { gap: .35rem 1.12rem; }
   .metrics dd { font-size: clamp(1.35rem, 6.2vw, 1.7rem); }
   .proof-text { white-space: normal; }
-  .reading-diff { grid-template-columns: 1fr; gap: .4rem; }
+  .reading-diff, .guide-verdicts { grid-template-columns: 1fr; gap: .4rem; }
   .footer-nav { flex-direction: column; align-items: flex-start; gap: .15rem; }
   .footer-external { padding-inline-start: 0; border-inline-start: 0; }
   .join-card, .reading-proof { padding-inline: .95rem; }

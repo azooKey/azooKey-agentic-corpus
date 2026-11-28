@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
 import { maxTokenQuota } from '../../shared/limits'
 import ReadingDiff from './ReadingDiff.vue'
 import type { CorrectionsPage, PersonalStats, PublicStats, TokenSummary } from '../../shared/protocol'
@@ -7,6 +7,8 @@ import type { CorrectionsPage, PersonalStats, PublicStats, TokenSummary } from '
 type Config = { configured: boolean; terms: { version: string; url: string } | null }
 const isCorrections = /^\/corrections(?:\/|$)/.test(location.pathname)
 const isPublication = /^\/publication(?:\/|$)/.test(location.pathname)
+const isReadingGuide = /^\/reading-guide(?:\/|$)/.test(location.pathname)
+const ReadingGuide = defineAsyncComponent(() => import('./ReadingGuide.vue'))
 const config = ref<Config | null>(null)
 const correctionPage = ref<CorrectionsPage | null>(null)
 const correctionOffset = ref(0)
@@ -233,7 +235,7 @@ async function updateProfile(show: boolean) {
 }
 
 onMounted(() => {
-  if (isCorrections || isPublication) {
+  if (isCorrections || isPublication || isReadingGuide) {
     void loadConfig().catch(() => {})
     if (isCorrections) void loadCorrections()
     return
@@ -333,6 +335,8 @@ onUnmounted(() => window.clearInterval(refreshTimer))
       </div>
     </section>
   </main>
+
+  <ReadingGuide v-else-if="isReadingGuide" />
 
   <main v-else id="main">
     <section class="hero shell">
@@ -610,7 +614,7 @@ onUnmounted(() => window.clearInterval(refreshTimer))
         <div class="footer-pages">
           <a href="/publication/" :aria-current="isPublication ? 'page' : undefined">公開の流れ</a>
           <a :href="config?.terms?.url ?? '/participation.txt'">参加条件</a>
-          <a href="/guidelines/reading_review/1.txt">読みガイド</a>
+          <a href="/reading-guide/" :aria-current="isReadingGuide ? 'page' : undefined">読みガイド</a>
         </div>
         <div class="footer-external">
           <a href="https://github.com/azooKey/azooKey-agentic-corpus">GitHub <span aria-hidden="true">↗</span></a>
