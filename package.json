@@ -21,6 +21,7 @@
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.119.2",
     "cookie": "^2.0.2",
+    "diff": "^9.0.0",
     "vue": "^3.5.46",
     "zod": "^4.6.7"
   },

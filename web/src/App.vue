@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { maxTokenQuota } from '../../shared/limits'
+import ReadingDiff from './ReadingDiff.vue'
 import type { CorrectionsPage, PersonalStats, PublicStats, TokenSummary } from '../../shared/protocol'
 
 type Config = { configured: boolean; terms: { version: string; url: string } | null }
@@ -286,10 +287,7 @@ onUnmounted(() => window.clearInterval(refreshTimer))
               <span class="correction-status" :class="'status-' + item.status">{{ correctionLabels[item.status] }}</span>
             </header>
             <p class="correction-text">{{ item.text }}</p>
-            <dl class="reading-pair">
-              <div><dt>元の読み</dt><dd>{{ item.before_reading }}</dd></div>
-              <div><dt>提案された読み</dt><dd>{{ item.after_reading }}</dd></div>
-            </dl>
+            <ReadingDiff :before="item.before_reading" :after="item.after_reading" />
             <p v-if="item.reason" class="note">{{ item.reason }}</p>
           </article>
         </li>

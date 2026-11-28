@@ -167,7 +167,13 @@ thead th { color: var(--muted); font-size: .875rem; }
 .correction-list { list-style: none; padding: 0; margin: 0; max-width: 760px; }
 .correction { border-top: 1px solid var(--line); padding: 1rem 0 1.25rem; }
 .correction-text { font-size: 1.15rem; font-weight: 620; margin-block: .6rem; overflow-wrap: anywhere; }
-.correction .reading-pair { margin-bottom: .65rem; }
+.reading-diff { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; margin-block: .7rem .65rem; }
+.reading-diff > div { padding: .65rem .8rem .75rem; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); }
+.reading-diff dt { margin-bottom: .25rem; color: var(--muted); font-size: .84rem; font-weight: 620; }
+.reading-diff dd { color: #4f4549; line-height: 1.85; overflow-wrap: anywhere; }
+.reading-diff del, .reading-diff ins { box-decoration-break: clone; -webkit-box-decoration-break: clone; border-radius: .15em; font-weight: 730; }
+.reading-diff del { background: #f7dbe2; color: #8b2645; text-decoration-thickness: .11em; }
+.reading-diff ins { background: #dcefe3; color: #155a3d; text-decoration-thickness: .11em; text-underline-offset: .15em; }
 .correction-status { font-weight: 650; color: var(--muted); }
 .status-accepted { color: #1c653e; }
 .status-pending { color: var(--accent); }
@@ -189,5 +195,6 @@ thead th { color: var(--muted); font-size: .875rem; }
   .topbar nav { gap: .35rem 1.12rem; }
   .metrics dd { font-size: clamp(1.35rem, 6.2vw, 1.7rem); }
   .proof-text { white-space: normal; }
+  .reading-diff { grid-template-columns: 1fr; gap: .4rem; }
   .join-card, .reading-proof { padding-inline: .95rem; }
 }
