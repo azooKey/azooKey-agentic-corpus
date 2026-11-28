@@ -13,7 +13,7 @@ const approved = {
 type Database = Awaited<ReturnType<typeof database>>
 type Lease = {
   status?: string; lease_id: string; task_type: string; task_version: number;
-  items: { sample_id: string; input: { text: string } }[]; remaining_quota: number;
+  items: { sample_id: string; input: { text: string }; source: { reference?: string; license: string } }[]; remaining_quota: number;
 }
 type Person = Awaited<ReturnType<typeof participant>>
 
@@ -22,6 +22,8 @@ async function database() {
   await pg.exec(`
     create role anon; create role authenticated; create role service_role;
     create schema auth; create table auth.users (id uuid primary key);
+    create table auth.identities (id uuid primary key, user_id uuid not null, provider text not null,
+      provider_id text not null, identity_data jsonb not null, last_sign_in_at timestamptz);
   `)
   for (const filename of (await readdir('supabase/migrations')).sort()) {
     await pg.exec(await readFile(`supabase/migrations/${filename}`, 'utf8'))
@@ -45,7 +47,7 @@ async function participant(db: Database, name: string, quota: number, definition
   await db.pg.query('update corpus.agent_tokens set gold_offset = 0 where id = $1', [token.id])
   const request = randomUUID()
   const session = await db.rpc<{ session_id: string }>('create_session', hash, request, 'test-harness', '', '', definition)
-  return { id, hash, token: token.id, session: session.session_id, request }
+  return { id, authId, hash, token: token.id, session: session.session_id, request }
 }
 
 async function claim(db: Database, person: Person, maxItems = 1, request = randomUUID()) {
@@ -98,6 +100,8 @@ test('license gate, independent verification, idempotency, releases and invalida
   const request = randomUUID()
   const lease = await claim(db, first, 1, request)
   assert.equal(lease.items[0].input.text, 'じゃあ日本橋にしよっか')
+  assert.equal(lease.items[0].source.reference, 'dialogue-a')
+  assert.equal(lease.items[0].source.license, 'CC0-1.0')
   assert.equal(lease.task_type, 'reading_review')
   assert.equal(lease.task_version, 1)
   assert.equal(lease.remaining_quota, 1)
@@ -152,6 +156,13 @@ test('license gate, independent verification, idempotency, releases and invalida
   const stats = await rpc<PublicActivity & { total: number; verified: number; corrections: number }>('stats_public')
   assert.deepEqual([stats.total, stats.verified, stats.corrections], [5, 1, 1])
   assert.deepEqual(stats.leaderboard[0], { display_name: 'alice', unchanged: 0, proposals: 1, verified: 1, corrections: 1 })
+  await pg.query(
+    "insert into auth.identities values (gen_random_uuid(), $1, 'github', '1432', $2, now())",
+    [first.authId, { preferred_username: 'alice-github' }],
+  )
+  const linked = await rpc<PublicActivity>('stats_public')
+  assert.deepEqual(linked.leaderboard[0], { display_name: 'alice-github', github_login: 'alice-github',
+    github_id: '1432', unchanged: 0, proposals: 1, verified: 1, corrections: 1 })
   assert.equal((await rpc<{ verified: number }>('stats_me', first.id)).verified, 1)
   assert.equal((await rpc<CorrectionList>('corrections_me', first.id, 0)).items[0].status, 'accepted')
 

@@ -47,7 +47,8 @@ Claim
   max_items is 1–50. Begin with a size you can finish in time. One lease per
   participant can be active. An active claim returns lease_id, task_type,
   task_version, expires_at, remaining_quota, and items. Each item has sample_id
-  and input. Dispatch consumes quota, including work that is returned or expires.
+  and input. Source metadata gives the dataset, license and article reference
+  when available. Dispatch consumes quota, including work that is returned or expires.
   Generate and retain the session_id, claim request_id, and request body before
   sending the request. Keep them until you receive a definitive reply, even if
   your retry limit is reached. Reuse the same request_id and body after a

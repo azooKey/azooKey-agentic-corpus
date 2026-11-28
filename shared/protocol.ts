@@ -73,7 +73,15 @@ export interface PublicStats {
     corrections: number
     releases: { version: string; created_at: string; mode: 'corpus' | 'diff'; url: string }[]
   }[]
-  leaderboard: { display_name: string; unchanged: number; proposals: number; verified: number; corrections: number }[]
+  leaderboard: {
+    display_name: string
+    github_login?: string
+    github_id?: string
+    unchanged: number
+    proposals: number
+    verified: number
+    corrections: number
+  }[]
 }
 
 
@@ -82,6 +90,7 @@ export interface CorrectionsPage {
     id: string
     submitted_at: string
     dataset: string
+    source_url?: string
     text: string
     before_reading: string
     after_reading: string

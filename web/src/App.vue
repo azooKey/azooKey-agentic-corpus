@@ -17,7 +17,7 @@ const loadFailed = ref(false)
 const pilotInviteRequired = ref(false)
 const publicFailed = ref(false)
 const busy = ref(false)
-const quota = ref(200)
+const quota = ref(500)
 const agree = ref(false)
 const prompt = ref('')
 const promptField = ref<HTMLTextAreaElement>()
@@ -246,7 +246,7 @@ onUnmounted(() => window.clearInterval(refreshTimer))
         <li v-for="item in correctionPage.items" :key="item.id">
           <article class="correction">
             <header class="correction-meta">
-              <span>{{ item.dataset }} <span aria-hidden="true">·</span> <time :datetime="item.submitted_at">{{ date(item.submitted_at) }}</time></span>
+              <span><a v-if="item.source_url" :href="item.source_url" rel="noreferrer">{{ item.dataset }}の出典</a><template v-else>{{ item.dataset }}</template> <span aria-hidden="true">·</span> <time :datetime="item.submitted_at">{{ date(item.submitted_at) }}</time></span>
               <span class="correction-status" :class="'status-' + item.status">{{ correctionLabels[item.status] }}</span>
             </header>
             <p class="correction-text">{{ item.text }}</p>
@@ -465,7 +465,7 @@ onUnmounted(() => window.clearInterval(refreshTimer))
 
     <section class="section shell contributors">
       <h2>貢献者</h2>
-      <p class="note">名前の掲載を選んだ参加者を表示します。「修正なし」と「修正提案」は提出時に反映されます。</p>
+      <p class="note">提出した参加者のうち、掲載を選んだ人を表示します。「修正なし」と「修正提案」は提出時に反映されます。</p>
       <div v-if="stats?.leaderboard.length" class="table-wrap">
         <table>
           <thead>
@@ -479,7 +479,15 @@ onUnmounted(() => window.clearInterval(refreshTimer))
           </thead>
           <tbody>
             <tr v-for="(entry, index) in stats.leaderboard" :key="index">
-              <th scope="row">{{ entry.display_name }}</th>
+              <th scope="row">
+                <a v-if="entry.github_login && entry.github_id" class="contributor-profile"
+                  :href="'https://github.com/' + entry.github_login" rel="noreferrer">
+                  <img :src="'https://avatars.githubusercontent.com/u/' + entry.github_id + '?s=64'"
+                    alt="" width="30" height="30" loading="lazy" referrerpolicy="no-referrer">
+                  <span>{{ entry.display_name }}</span>
+                </a>
+                <template v-else>{{ entry.display_name }}</template>
+              </th>
               <td>{{ number(entry.unchanged) }}</td>
               <td>{{ number(entry.proposals) }}</td>
               <td>{{ number(entry.verified) }}</td>

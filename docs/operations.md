@@ -62,3 +62,4 @@ npm run ops -- publish-link <dataset-id> v0.1.0 https://huggingface.co/datasets/
 Hugging Face へ出す際は、出典・帰属・用途・品質結果を Dataset Card に記載し、元データの条件に従います。Hugging Face で実際に公開した後に `publish-link` を実行すると、サイトのデータセット欄にもリンクが出ます。
 
 DB のバックアップには通常の Supabase の手順を使います。エクスポートは成果物の公開・学習連携用です。[Supabase のバックアップ手順](https://supabase.com/docs/guides/platform/backups)
+
