@@ -158,10 +158,18 @@ thead th { color: var(--muted); font-size: .875rem; }
 .contributor-profile img { display: block; flex: none; border-radius: 50%; background: var(--paper); }
 .contributor-profile span { overflow-wrap: anywhere; }
 .contributors > p:last-child { margin-top: .65rem; }
-.site-footer { border-top: 1px solid var(--line); color: var(--muted); font-size: .875rem; }
-.site-footer .shell { padding-block: 1.25rem; display: flex; gap: .5rem 1.25rem; flex-wrap: wrap; justify-content: space-between; }
-.site-footer a { margin-right: .85rem; }
-.site-footer .footer-brand { text-decoration: none; font-weight: 660; color: var(--ink); }
+.site-footer { background: #321927; color: #f8edf1; font-size: .875rem; }
+.footer-layout { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 2rem; padding-block: 1.2rem; }
+.footer-brand { display: inline-flex; align-items: center; gap: .65rem; color: white; font-weight: 560; letter-spacing: -.01em; text-decoration: none; }
+.footer-brand img { flex: none; display: block; border-radius: 7px; }
+.footer-brand strong { font-weight: 760; }
+.footer-nav { gap: .35rem 1.25rem; }
+.footer-pages, .footer-external { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1.15rem; }
+.footer-nav a { display: inline-flex; align-items: center; gap: .25rem; min-height: 36px; color: inherit; text-decoration: none; white-space: nowrap; }
+.footer-nav a:hover, .footer-nav a[aria-current] { color: white; text-decoration: underline; }
+.footer-external { padding-inline-start: 1.25rem; border-inline-start: 1px solid #735365; color: #e8cfdb; }
+.footer-external span { font-size: .8em; }
+.site-footer a:focus-visible { outline-color: white; }
 
 .corrections-page, .publication-page { padding-block: clamp(2.5rem, 6vw, 4.5rem); min-height: 58vh; }
 .publication-section { max-width: 46rem; padding: 1.2rem 0; border-top: 1px solid var(--line); }
@@ -204,5 +212,7 @@ thead th { color: var(--muted); font-size: .875rem; }
   .metrics dd { font-size: clamp(1.35rem, 6.2vw, 1.7rem); }
   .proof-text { white-space: normal; }
   .reading-diff { grid-template-columns: 1fr; gap: .4rem; }
+  .footer-nav { flex-direction: column; align-items: flex-start; gap: .15rem; }
+  .footer-external { padding-inline-start: 0; border-inline-start: 0; }
   .join-card, .reading-proof { padding-inline: .95rem; }
 }

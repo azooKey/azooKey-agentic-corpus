@@ -601,15 +601,22 @@ onUnmounted(() => window.clearInterval(refreshTimer))
     </section>
   </main>
   <footer class="site-footer">
-    <div class="shell">
-      <a class="footer-brand" href="/">azooKey Agentic Corpus</a>
-      <div>
-        <a href="https://azookey.com/">azooKey 公式サイト</a>
-        <a href="https://github.com/azooKey/azooKey-agentic-corpus">GitHub リポジトリ</a>
-        <a href="/guidelines/reading_review/1.txt">読みのガイドライン</a>
-        <a href="/publication/" :aria-current="isPublication ? 'page' : undefined">公開の流れ</a>
-        <a :href="config?.terms?.url ?? '/participation.txt'">参加条件</a>
-      </div>
+    <div class="shell footer-layout">
+      <a class="footer-brand" href="/">
+        <img src="/favicon.png" alt="" width="34" height="34" loading="lazy">
+        <span><strong>azooKey</strong> Agentic Corpus</span>
+      </a>
+      <nav class="footer-nav" aria-label="フッター">
+        <div class="footer-pages">
+          <a href="/publication/" :aria-current="isPublication ? 'page' : undefined">公開の流れ</a>
+          <a :href="config?.terms?.url ?? '/participation.txt'">参加条件</a>
+          <a href="/guidelines/reading_review/1.txt">読みガイド</a>
+        </div>
+        <div class="footer-external">
+          <a href="https://github.com/azooKey/azooKey-agentic-corpus">GitHub <span aria-hidden="true">↗</span></a>
+          <a href="https://azookey.com/">azooKey 公式 <span aria-hidden="true">↗</span></a>
+        </div>
+      </nav>
     </div>
   </footer>
 </template>
