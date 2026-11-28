@@ -1,0 +1,212 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { readFile, readdir } from 'node:fs/promises'
+import test from 'node:test'
+import { PGlite } from '@electric-sql/pglite'
+
+const supported = [{ task_type: 'reading_review', version: 1 }]
+const approved = {
+  approved: true, paused: false, allow_agent_input: true, allow_raw_export: true,
+  allow_result_export: true, allow_training: true, policy_note: 'fixture',
+}
+
+type Database = Awaited<ReturnType<typeof database>>
+type Lease = {
+  status?: string; lease_id: string; task_type: string; task_version: number;
+  items: { sample_id: string; input: { text: string } }[]; remaining_quota: number;
+}
+type Person = Awaited<ReturnType<typeof participant>>
+
+async function database() {
+  const pg = new PGlite()
+  await pg.exec(`
+    create role anon; create role authenticated; create role service_role;
+    create schema auth; create table auth.users (id uuid primary key);
+  `)
+  for (const filename of (await readdir('supabase/migrations')).sort()) {
+    await pg.exec(await readFile(`supabase/migrations/${filename}`, 'utf8'))
+  }
+  async function rpc<T>(name: string, ...args: unknown[]) {
+    const variables = args.map((_, index) => '$' + (index + 1)).join(', ')
+    // Node's PostgREST client sends JSON arrays as JSON, not PostgreSQL array literals.
+    const parameters = args.map(arg => Array.isArray(arg) ? JSON.stringify(arg) : arg)
+    return (await pg.query<{ result: T }>(`select public.corpus_${name}(${variables}) as result`, parameters)).rows[0].result
+  }
+  const dataset = await rpc<{ id: string }>('dataset_register', JSON.parse(await readFile('fixtures/dataset.json', 'utf8')))
+  return { pg, rpc, dataset: dataset.id }
+}
+
+async function participant(db: Database, name: string, quota: number, definition = supported) {
+  const authId = randomUUID()
+  await db.pg.query('insert into auth.users values ($1)', [authId])
+  const id = await db.rpc<string>('ensure_contributor', authId, name)
+  const hash = (name[0].charCodeAt(0) % 16).toString(16).repeat(64)
+  const token = await db.rpc<{ id: string }>('token_create', id, hash, quota, 'test')
+  await db.pg.query('update corpus.agent_tokens set gold_offset = 0 where id = $1', [token.id])
+  const request = randomUUID()
+  const session = await db.rpc<{ session_id: string }>('create_session', hash, request, 'test-harness', '', '', definition)
+  return { id, hash, token: token.id, session: session.session_id, request }
+}
+
+async function claim(db: Database, person: Person, maxItems = 1, request = randomUUID()) {
+  return db.rpc<Lease>('claim', person.hash, person.session, request, maxItems)
+}
+
+function resultsFor(lease: Lease, result: unknown) {
+  return lease.items.map(item => ({ sample_id: item.sample_id, result }))
+}
+
+function submit(db: Database, person: Person, lease: Lease, id: string, results: unknown) {
+  return db.rpc<{ accepted: number }>('submit', person.hash, lease.lease_id, id,
+    results, lease.task_type, lease.task_version)
+}
+
+async function fixtureRows() {
+  return (await readFile('fixtures/samples.jsonl', 'utf8')).trim().split('\n')
+    .map(line => ({ priority: 0, pool: 'priority', ...JSON.parse(line) }))
+}
+
+test('license gate, independent verification, idempotency, releases and invalidation', async t => {
+  const db = await database()
+  t.after(() => db.pg.close())
+  const { pg, rpc, dataset } = db
+  await pg.exec('set role anon')
+  await assert.rejects(rpc('stats_public'), /permission denied/)
+  await assert.rejects(pg.query('select * from corpus.samples'), /permission denied/)
+  await pg.exec('reset role; set role service_role')
+  assert.deepEqual(await rpc('stats_public'), {
+    total: 0, checked: 0, datasets: [], verified: 0, corrections: 0, leaderboard: [],
+  })
+  await pg.exec('reset role')
+  const rows = await fixtureRows()
+  assert.deepEqual(await rpc('import', dataset, rows), { inserted: 7, unchanged: 0 })
+  assert.deepEqual(await rpc('import', dataset, rows), { inserted: 0, unchanged: 7 })
+  await assert.rejects(rpc('import', dataset, [{ ...rows[0], priority: 1 }]), /IMPORT_CONFLICT/)
+
+  const first = await participant(db, 'alice', 2)
+  const independent = await participant(db, 'bob', 10)
+  await assert.rejects(rpc('token_create', first.id, 'f'.repeat(64), 1, 'test'), /ACTIVE_TOKEN/)
+  assert.equal(await rpc('ensure_contributor', (await pg.query<{ auth_user_id: string }>(
+    'select auth_user_id from corpus.contributors where id = $1', [first.id])).rows[0].auth_user_id, 'alice'), first.id)
+  assert.equal((await claim(db, first)).status, 'no_tasks')
+  await assert.rejects(rpc('release_create', dataset, 'unapproved', 'diff'), /EXPORT_NOT_ALLOWED/)
+  await rpc('dataset_policy', dataset, { ...approved, allow_raw_export: false })
+  await assert.rejects(rpc('import', dataset, rows), /PAUSE_REQUIRED/)
+  const request = randomUUID()
+  const lease = await claim(db, first, 1, request)
+  assert.equal(lease.items[0].input.text, 'じゃあ日本橋にしよっか')
+  assert.equal(lease.task_type, 'reading_review')
+  assert.equal(lease.task_version, 1)
+  assert.equal(lease.remaining_quota, 1)
+  assert.deepEqual(await claim(db, first, 1, request), lease)
+  await assert.rejects(claim(db, first), /ACTIVE_LEASE/)
+  await assert.rejects(submit(db, independent, lease, randomUUID(), []), /LEASE_NOT_FOUND/)
+  const uniqueId = randomUUID()
+  await assert.rejects(
+    submit(db, first, lease, uniqueId, [{ sample_id: randomUUID(), result: { verdict: 'correct' } }]),
+    /SAMPLE_NOT_IN_LEASE/,
+  )
+  await assert.rejects(rpc('submit', first.hash, lease.lease_id, uniqueId, [], 'reading_review', 2), /TASK_VERSION_MISMATCH/)
+
+  const correction = { verdict: 'incorrect', corrected_reading: 'ジャアニッポンバシニシヨッカ' }
+  const accepted = resultsFor(lease, correction)
+  assert.equal((await submit(db, first, lease, uniqueId, accepted)).accepted, 1)
+  assert.deepEqual(await submit(db, first, lease, uniqueId, accepted),
+    { accepted: 1, rejected: 0, remaining_quota: 1, status: 'pending_verification' })
+  await assert.rejects(submit(db, first, lease, uniqueId, resultsFor(lease, { verdict: 'correct' })), /REQUEST_CONFLICT/)
+  const next = await claim(db, first)
+  assert.notEqual(next.items[0].sample_id, lease.items[0].sample_id)
+  await rpc('release', first.hash, next.lease_id)
+  assert.equal((await claim(db, first)).status, 'quota_exhausted')
+
+  const verification = await claim(db, independent)
+  assert.equal(verification.items[0].sample_id, lease.items[0].sample_id)
+  await submit(db, independent, verification, randomUUID(), resultsFor(verification, correction))
+  assert.equal((await rpc<{ verified: number }>('stats_public')).verified, 0)
+  const queue = await rpc<{ sample_id: string; result?: unknown }[]>('review_queue', dataset, 100)
+  assert.equal(queue[0].sample_id, lease.items[0].sample_id)
+  assert.equal(queue[0].result, undefined)
+  await rpc('operator_review', lease.items[0].sample_id, 'reading_review', 1, correction, 'operator', false)
+  await rpc('update_profile', first.id, true)
+  const stats = await rpc<{ total: number; verified: number; corrections: number; leaderboard: { display_name: string }[] }>('stats_public')
+  assert.deepEqual([stats.total, stats.verified, stats.corrections], [5, 1, 1])
+  assert.equal(stats.leaderboard[0].display_name, 'alice')
+  assert.equal((await rpc<{ verified: number }>('stats_me', first.id)).verified, 1)
+
+  await assert.rejects(rpc('release_create', dataset, 'no-raw', 'corpus'), /EXPORT_NOT_ALLOWED/)
+  const manifest = await rpc<{ rows: number }>('release_create', dataset, 'v1', 'diff')
+  assert.equal(manifest.rows, 1)
+  const output = await rpc<{ row_data: Record<string, unknown> }[]>('release_page', dataset, 'v1', 0)
+  assert.equal(output[0].row_data.reading, correction.corrected_reading)
+  assert.equal(output[0].row_data.text, undefined)
+  await rpc('release_publish', dataset, 'v1', 'https://huggingface.co/datasets/example/corpus')
+  const published = await rpc<{ datasets: { releases: { version: string }[] }[] }>('stats_public')
+  assert.equal(published.datasets[0].releases[0].version, 'v1')
+
+  assert.deepEqual(await rpc('disable_contributor', first.id, 'test rollback'), { invalidated: 1, recomputed: 1 })
+  assert.equal((await rpc<{ verified: number }>('stats_public')).verified, 0)
+  assert.equal((await rpc<{ rows: number }>('release_create', dataset, 'v2', 'diff')).rows, 0)
+  assert.deepEqual(await rpc('release_create', dataset, 'v1', 'diff'), manifest)
+  assert.deepEqual(await rpc('release_page', dataset, 'v1', 0), output)
+  await assert.rejects(claim(db, first), /CONTRIBUTOR_DISABLED/)
+})
+
+test('heartbeat, return, expiry, hidden gold and independent holdout', async t => {
+  const db = await database()
+  t.after(() => db.pg.close())
+  const { pg, rpc, dataset } = db
+  await rpc('import', dataset, await fixtureRows())
+  await rpc('dataset_policy', dataset, approved)
+  const first = await participant(db, 'charlie', 20)
+  const second = await participant(db, 'diego', 20)
+  const batch = await claim(db, first, 10)
+  assert.equal(batch.items.length, 6)
+  assert.ok(batch.items.some(item => item.input.text === '明日も晴れるといいね'))
+  assert.ok(batch.items.every(item => !item.input.text.includes('生八つ橋')))
+  assert.ok(batch.items.every(item => !('gold_results' in item) && !('gold_results' in item.input)))
+  const later = await rpc<{ expires_at: string }>('heartbeat', first.hash, batch.lease_id)
+  assert.ok(Date.parse(later.expires_at) > Date.now())
+  const gold = batch.items.find(item => item.input.text === '明日も晴れるといいね')!
+  await submit(db, first, batch, randomUUID(), [{ sample_id: gold.sample_id, result: { verdict: 'correct' } }])
+  const score = await rpc<{ gold_seen: number; gold_correct: number }[]>('reputation', first.id)
+  assert.deepEqual([score[0].gold_seen, score[0].gold_correct], [1, 1])
+  assert.equal((await rpc<{ checked: number }>('stats_public')).checked, 0)
+  const holdout = await rpc<{ accepted_results?: unknown }[]>('holdout', dataset, false)
+  assert.equal(holdout.length, 1)
+  assert.equal(holdout[0].accepted_results, undefined)
+
+  const abandoned = await claim(db, first)
+  assert.ok(batch.items.some(item => item.sample_id === abandoned.items[0].sample_id))
+  await pg.query("update corpus.leases set expires_at = now() - interval '1 minute' where id = $1", [abandoned.lease_id])
+  await assert.rejects(rpc('heartbeat', first.hash, abandoned.lease_id), /LEASE_INACTIVE/)
+  const returned = await claim(db, second)
+  assert.equal(returned.items[0].sample_id, abandoned.items[0].sample_id)
+  await assert.rejects(submit(db, first, abandoned, randomUUID(), resultsFor(abandoned, { verdict: 'correct' })), /LEASE_INACTIVE/)
+  await rpc('dataset_policy', dataset, { ...approved, paused: true })
+  await assert.rejects(submit(db, second, returned, randomUUID(), resultsFor(returned, { verdict: 'correct' })), /DATASET_UNAVAILABLE/)
+  await rpc('token_revoke', second.id, second.token)
+  await assert.rejects(claim(db, second), /INVALID_TOKEN/)
+})
+
+test('claim can distribute a new version and non-reading input without a lease schema change', async t => {
+  const db = await database()
+  t.after(() => db.pg.close())
+  await db.pg.exec("insert into corpus.task_definitions (task_type, version) values ('reading_review', 2), ('future_task', 1)")
+  await db.rpc('import', db.dataset, [
+    { source_id: 'reading', task_type: 'reading_review', task_version: 2, pool: 'priority', priority: 0,
+      input: { passage: '仕様の異なる版' } },
+    { source_id: 'recipe', task_type: 'future_task', task_version: 1, pool: 'priority', priority: 0,
+      input: { style: '短い会話', constraints: { turns: 4 } } },
+  ])
+  await db.rpc('dataset_policy', db.dataset, approved)
+  const current = await participant(db, 'emily', 3)
+  assert.equal((await claim(db, current)).status, 'no_tasks')
+  const revised = await participant(db, 'finn', 3, [{ task_type: 'reading_review', version: 2 }])
+  const lease = await claim(db, revised)
+  assert.equal(lease.task_version, 2)
+  assert.deepEqual(lease.items[0].input, { passage: '仕様の異なる版' })
+  const future = await participant(db, 'george', 3, [{ task_type: 'future_task', version: 1 }])
+  const fresh = await claim(db, future)
+  assert.equal(fresh.task_type, 'future_task')
+  assert.deepEqual(fresh.items[0].input, { style: '短い会話', constraints: { turns: 4 } })
+})

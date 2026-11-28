@@ -1,0 +1,6 @@
+SUPABASE_URL=http://127.0.0.1:54321
+SUPABASE_PUBLISHABLE_KEY=local-publishable-key
+SUPABASE_SECRET_KEY=local-server-key
+APP_ORIGIN=http://localhost:8787
+TERMS_VERSION=local-draft
+TERMS_URL=/participation.txt

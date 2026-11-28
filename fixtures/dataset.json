@@ -1,0 +1,9 @@
+{
+  "slug": "synthetic-dialogue",
+  "name": "動作確認用の架空会話",
+  "revision": "local-v1",
+  "source_url": "https://example.invalid/local-fixture",
+  "license": "CC0-1.0",
+  "attribution": "azooKey Agentic Corpus の開発用例文",
+  "policy_note": "開発用の架空の文章。実際のコーパス登録では出典・条件を記録する。"
+}

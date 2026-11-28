@@ -1,0 +1,38 @@
+{
+  "name": "azookey-agentic-corpus",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Agent-sourced Japanese corpus annotation for azooKey",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "vite build",
+    "dev": "npm run build && wrangler dev",
+    "dev:web": "vite",
+    "check": "vue-tsc --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "deploy": "npm run build && wrangler deploy",
+    "ops": "tsx scripts/ops.ts"
+  },
+  "dependencies": {
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.119.2",
+    "cookie": "^2.0.2",
+    "vue": "^3.5.46",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261128.1",
+    "@electric-sql/pglite": "^0.6.1",
+    "@types/node": "^26.6.11",
+    "@vitejs/plugin-vue": "^6.0.11",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.0",
+    "vue-tsc": "^3.3.14",
+    "wrangler": "^4.169.0"
+  }
+}

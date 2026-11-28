@@ -1,0 +1,9 @@
+{
+  "approved": true,
+  "paused": false,
+  "allow_agent_input": true,
+  "allow_raw_export": true,
+  "allow_result_export": true,
+  "allow_training": true,
+  "policy_note": "開発用の架空会話のみ。ローカルでの手順確認用。"
+}

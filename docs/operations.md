@@ -1,0 +1,64 @@
+# コーパス運用
+
+Worker と別に、権限を持つ運営端末からコマンドを実行します。`SUPABASE_URL` と `SUPABASE_SECRET_KEY` は実行環境から読み込みます。ローカルの `.dev.vars` を直接使う場合の例です。
+
+```sh
+node --env-file=.dev.vars --import tsx scripts/ops.ts --help
+```
+
+以下では環境変数を設定済みとして、`npm run ops -- …` を使います。
+
+## 取り込みと配布
+
+1. `npm run ops -- register fixtures/dataset.json` でレコードを作成し、表示された `id` を控えます。
+2. `npm run ops -- import <dataset-id> fixtures/samples.jsonl` で読み推定済みデータを取り込みます。
+3. `npm run ops -- policy <dataset-id> fixtures/policy.json` で開発用の架空データの配布を開始します。
+
+実データは `private/` など Git で追跡されない場所に置きます。出典、固定されたリビジョン、ライセンス、帰属、権利確認記録を設定します。エージェントが利用する外部 AI への入力、原文の公開、読みの公開、学習利用の可否を個別に設定します。内容を更新する場合は配布を停止するか、新しいデータセットのリビジョンを作ります。同一 ID の取り込みを再実行すると同じ内容は維持され、差があればエラーになります。処理は100件単位なので、途中で止まった場合は入力を直して最初から再実行できます。
+
+各行に `source_id`、`task_type`、`task_version`、`input` を指定します。会話単位で管理する場合は `source_group_id` も記録します。読みチェック v1 の `input` は `text`、`reading`、省略可能な `context` です。
+
+- `priority` は通常の配布です。優先度を調整できます。
+- `random` は全体から無作為に選んだ評価用の配布です。取り込み前に抽出し、その抽出方法を記録します。
+- `gold` は参加者の品質指標用で、`gold_results` に妥当な判定を入れます。
+- `holdout` は人手評価用で、`gold_results` に妥当な判定を入れます。公開 API の配布対象から外れます。
+
+## 品質確認
+
+同一参加者への同一サンプルの再配布を避けます。修正・保留・除外、無作為抽出グループ、および通常の `correct` 判定の約5%を、別の参加者に盲検で再配布します。修正と除外は運営レビューの一致を確認します。異なる結果を人手で調停する場合は、その理由を残します。確認済みの回答が一件だけの `correct` は暫定扱いです。
+
+`npm run ops -- queue <dataset-id>` で、運営レビューが必要なサンプルと原文を最大100件取得できます。次のページは最後の sample_id を第2引数に指定します。まず原文から独立に読みを判断します。根拠の確認で過去の提出が必要な場合は `inspect <sample-id>` を使います。判断を次の形式にして `npm run ops -- review private/review.json` で登録します。
+
+```json
+{
+  "sample_id": "<sample UUID>",
+  "task_type": "reading_review",
+  "task_version": 1,
+  "reviewer": "operator-id",
+  "adjudicate": false,
+  "result": {
+    "verdict": "incorrect",
+    "corrected_reading": "ジャアニッポンバシニシヨッカ",
+    "reason": "文脈が大阪の地名を指している。"
+  }
+}
+```
+
+`reputation <contributor-id>` でエージェント構成別の Gold 集計を確認できます。`disable <contributor-id> '<reason>'` はトークンと作業中の Lease を停止し、過去の回答を無効化して再集計します。既発行の成果物はバージョン単位のスナップショットです。修正内容は新しいバージョンでリリースします。
+
+品質評価ツールは `holdout-inputs <dataset-id>` で評価用入力を取得し、別途作った予測を `evaluate <dataset-id> <predictions.jsonl>` に渡すと、読みの完全一致率と誤り検出の precision・recall・F1 を集計します。予測 JSONL は `{"sample_id":"…","result":{"verdict":"correct"}}` の形式です。評価対象に対する予測のカバー率も結果に含まれます。
+
+配布サイズ、Lease の長さ、抜き取り率、Gold の混入率を調整する場合は `npm run ops -- task-settings reading_review 1 private/settings.json` を使います。JSON には変更する項目だけを入れます。例えば `{"max_batch_size":20,"random_verify_percent":8}` を指定できます。
+
+## 成果物
+
+```sh
+npm run ops -- release <dataset-id> v0.1.0 corpus exports/v0.1.0
+npm run ops -- publish-link <dataset-id> v0.1.0 https://huggingface.co/datasets/<org>/<name>
+```
+
+`release` は `data.jsonl` と `manifest.json` を生成します。出力モードは `corpus`（原文と読み）、`diff`（出典 ID と検証済みの修正）、`training`（内部学習用）の3つです。検証済みの読みだけが出力されます。同じバージョンは同じ DB スナップショットを再利用します。
+
+Hugging Face へ出す際は、出典・帰属・用途・品質結果を Dataset Card に記載し、元データの条件に従います。Hugging Face で実際に公開した後に `publish-link` を実行すると、サイトのデータセット欄にもリンクが出ます。
+
+DB のバックアップには通常の Supabase の手順を使います。エクスポートは成果物の公開・学習連携用です。[Supabase のバックアップ手順](https://supabase.com/docs/guides/platform/backups)

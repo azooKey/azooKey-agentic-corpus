@@ -1,0 +1,7 @@
+{"source_id":"dialogue-a-03","source_group_id":"dialogue-a","task_type":"reading_review","task_version":1,"pool":"random","priority":10,"input":{"text":"じゃあ日本橋にしよっか","reading":"ジャアニホンバシニシヨッカ","context":[{"speaker":"A","text":"明日どこで待ち合わせる？"},{"speaker":"B","text":"大阪でいい？"}]}}
+{"source_id":"dialogue-b-01","source_group_id":"dialogue-b","task_type":"reading_review","task_version":1,"pool":"random","input":{"text":"明日は早めに帰るね","reading":"アシタハハヤメニカエルネ"}}
+{"source_id":"dialogue-c-01","source_group_id":"dialogue-c","task_type":"reading_review","task_version":1,"input":{"text":"この辺でお茶にしない？","reading":"コノヘンデオチャニシナイ？"}}
+{"source_id":"dialogue-d-01","source_group_id":"dialogue-d","task_type":"reading_review","task_version":1,"input":{"text":"二人分、取っておいたよ","reading":"フタリブントッテオイタヨ"}}
+{"source_id":"dialogue-e-01","source_group_id":"dialogue-e","task_type":"reading_review","task_version":1,"input":{"text":"先に改札に着いたよ","reading":"サキニカイサツニツイタヨ"}}
+{"source_id":"dialogue-f-01","source_group_id":"dialogue-f","task_type":"reading_review","task_version":1,"pool":"gold","input":{"text":"明日も晴れるといいね","reading":"アシタモハレルトイイネ"},"gold_results":[{"verdict":"correct"}]}
+{"source_id":"dialogue-g-01","source_group_id":"dialogue-g","task_type":"reading_review","task_version":1,"pool":"holdout","input":{"text":"お土産に生八つ橋を買った","reading":"オミヤゲニセイヤツハシヲカッタ"},"gold_results":[{"verdict":"incorrect","corrected_reading":"オミヤゲニナマヤツハシヲカッタ"}]}
