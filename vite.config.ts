@@ -14,6 +14,7 @@ export default defineConfig({
         corrections: fileURLToPath(new URL('./web/corrections/index.html', import.meta.url)),
         publication: fileURLToPath(new URL('./web/publication/index.html', import.meta.url)),
         readingGuide: fileURLToPath(new URL('./web/reading-guide/index.html', import.meta.url)),
+        participation: fileURLToPath(new URL('./web/participation/index.html', import.meta.url)),
       },
     },
   },

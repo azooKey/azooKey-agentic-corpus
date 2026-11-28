@@ -177,6 +177,9 @@ thead th { color: var(--muted); font-size: .875rem; }
 .publication-links { display: flex; flex-wrap: wrap; gap: .35rem 1rem; margin-top: .65rem; }
 .publication-states { display: grid; gap: .6rem; margin-bottom: .7rem; }
 .publication-states dt { font-weight: 670; color: var(--accent); }
+.terms-content { max-width: 46rem; }
+.terms-paragraph { padding-block: 1.05rem; border-top: 1px solid var(--line); }
+.terms-paragraph a { display: block; margin-top: .35rem; overflow-wrap: anywhere; }
 .guide-nav { margin-top: .7rem; gap: .3rem 1rem; }
 .guide-rules { margin: 0; padding-left: 1.25rem; }
 .guide-rules li + li { margin-top: .35rem; }

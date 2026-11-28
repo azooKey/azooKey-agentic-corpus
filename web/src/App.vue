@@ -8,8 +8,13 @@ type Config = { configured: boolean; terms: { version: string; url: string } | n
 const isCorrections = /^\/corrections(?:\/|$)/.test(location.pathname)
 const isPublication = /^\/publication(?:\/|$)/.test(location.pathname)
 const isReadingGuide = /^\/reading-guide(?:\/|$)/.test(location.pathname)
+const isTermsPage = /^\/participation(?:\/|$)/.test(location.pathname)
 const ReadingGuide = defineAsyncComponent(() => import('./ReadingGuide.vue'))
+const ParticipationTerms = defineAsyncComponent(() => import('./ParticipationTerms.vue'))
 const config = ref<Config | null>(null)
+const termsSourceUrl = computed(() => config.value?.terms?.url ?? '/participation.txt')
+const termsLink = computed(() => ['/participation.txt', '/pilot-participation.txt'].includes(termsSourceUrl.value)
+  ? '/participation/' : termsSourceUrl.value)
 const correctionPage = ref<CorrectionsPage | null>(null)
 const correctionOffset = ref(0)
 const correctionState = ref<'loading' | 'ready' | 'signed_out' | 'not_invited' | 'error'>('loading')
@@ -235,7 +240,7 @@ async function updateProfile(show: boolean) {
 }
 
 onMounted(() => {
-  if (isCorrections || isPublication || isReadingGuide) {
+  if (isCorrections || isPublication || isReadingGuide || isTermsPage) {
     void loadConfig().catch(() => {})
     if (isCorrections) void loadCorrections()
     return
@@ -337,6 +342,7 @@ onUnmounted(() => window.clearInterval(refreshTimer))
   </main>
 
   <ReadingGuide v-else-if="isReadingGuide" />
+  <ParticipationTerms v-else-if="isTermsPage" :source-url="termsSourceUrl" />
 
   <main v-else id="main">
     <section class="hero shell">
@@ -454,7 +460,7 @@ onUnmounted(() => window.clearInterval(refreshTimer))
             <p v-if="!config.terms">現在、新規トークンの発行は停止しています。</p>
             <form class="login-actions" method="post" action="/auth/login">
               <button class="button primary" type="submit">GitHub でログイン</button>
-              <a v-if="config.terms" class="text-link" :href="config.terms.url">参加条件を読む</a>
+              <a v-if="config.terms" class="text-link" :href="termsLink">参加条件を読む</a>
             </form>
           </template>
           <template v-else>
@@ -508,7 +514,7 @@ onUnmounted(() => window.clearInterval(refreshTimer))
                 </fieldset>
                 <label class="checkbox">
                   <input v-model="agree" type="checkbox" required>
-                  <span><a :href="config.terms.url" target="_blank" rel="noopener noreferrer">参加条件</a>に同意する</span>
+                  <span><a :href="termsLink" target="_blank" rel="noopener noreferrer">参加条件</a>に同意する</span>
                 </label>
                 <button class="button primary" type="submit" :disabled="busy || !agree">
                   {{ exhaustedToken ? 'プロンプトを再発行' : 'プロンプトを発行' }}
@@ -613,7 +619,7 @@ onUnmounted(() => window.clearInterval(refreshTimer))
       <nav class="footer-nav" aria-label="フッター">
         <div class="footer-pages">
           <a href="/publication/" :aria-current="isPublication ? 'page' : undefined">公開の流れ</a>
-          <a :href="config?.terms?.url ?? '/participation.txt'">参加条件</a>
+          <a :href="termsLink" :aria-current="isTermsPage ? 'page' : undefined">参加条件</a>
           <a href="/reading-guide/" :aria-current="isReadingGuide ? 'page' : undefined">読みガイド</a>
         </div>
         <div class="footer-external">
