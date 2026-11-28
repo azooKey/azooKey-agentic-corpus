@@ -104,6 +104,10 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 2px; }
 
 .section { padding-block: clamp(2.5rem, 5vw, 4rem); }
 .section h2 { margin-bottom: .85rem; }
+.purpose-section { border-top: 1px solid var(--line); }
+.purpose-copy { max-width: 46rem; }
+.purpose-copy p + p { margin-top: .85rem; }
+.purpose-link { display: inline-block; margin-top: 1rem; }
 .participation-layout { display: grid; grid-template-columns: 1fr 1.13fr; align-items: start; gap: clamp(1.6rem, 5vw, 4rem); }
 .steps { margin: .75rem 0 1rem; padding-left: 1.4rem; }
 .steps li { padding-left: .25rem; margin-bottom: .32rem; }
