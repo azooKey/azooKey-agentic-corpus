@@ -48,7 +48,6 @@ const totals = computed(() => [
   { label: '配布対象', value: stats.value?.total },
   { label: '確認済み', value: stats.value?.checked },
   { label: '検証完了', value: stats.value?.verified },
-  { label: '承認済みの修正', value: stats.value?.corrections },
 ])
 
 class RequestError extends Error {
@@ -517,7 +516,7 @@ onUnmounted(() => window.clearInterval(refreshTimer))
             <p class="note">{{ dataset.license }} · {{ dataset.revision }}</p>
             <p>{{ number(dataset.checked) }} / {{ number(dataset.total) }} 件確認</p>
             <progress v-if="dataset.total > 0" :value="dataset.checked" :max="dataset.total" :aria-label="dataset.name + ' の確認件数'"></progress>
-            <p class="note">{{ number(dataset.verified) }} 件検証済み · {{ number(dataset.corrections) }} 件修正</p>
+            <p class="note">{{ number(dataset.verified) }} 件検証済み</p>
             <p class="note">{{ dataset.attribution }}</p>
             <a class="text-link" :href="dataset.source_url" rel="noreferrer">配布元</a>
             <ul v-if="dataset.corrections_url || dataset.releases.length" class="releases">
@@ -543,7 +542,6 @@ onUnmounted(() => window.clearInterval(refreshTimer))
               <th scope="col">修正なし</th>
               <th scope="col">修正提案</th>
               <th scope="col">検証済み</th>
-              <th scope="col">承認済みの修正</th>
             </tr>
           </thead>
           <tbody>
@@ -560,7 +558,6 @@ onUnmounted(() => window.clearInterval(refreshTimer))
               <td>{{ number(entry.unchanged) }}</td>
               <td>{{ number(entry.proposals) }}</td>
               <td>{{ number(entry.verified) }}</td>
-              <td>{{ number(entry.corrections) }}</td>
             </tr>
           </tbody>
         </table>
