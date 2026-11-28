@@ -411,3 +411,44 @@ test('the public stats snapshot is shared for 45 seconds and can only be loaded 
   await pg.exec("update corpus.public_stats_cache set expires_at = now() - interval '1 second'")
   assert.equal((await rpc<Snapshot>('stats_public_cached')).stats.total, 5)
 })
+
+test('pending publication requires consent and tracks status through adoption', async t => {
+  const db = await database()
+  t.after(() => db.pg.close())
+  const { pg, rpc, dataset } = db
+  await rpc('import', dataset, await fixtureRows())
+  await rpc('dataset_policy', dataset, { ...approved, allow_raw_export: false })
+  const author = await participant(db, 'mako', 3)
+  const reviewer = await participant(db, 'nori', 3)
+  const oldTerms = await participant(db, 'osamu', 3)
+  const correction = { verdict: 'incorrect', corrected_reading: 'ジャアニッポンバシニシヨッカ', reason: 'internal' }
+  const claimFirst = await claim(db, author)
+  assert.equal((await submit(db, author, claimFirst, randomUUID(), resultsFor(claimFirst, correction))).accepted, 1)
+  type Diff = { items: { reading: string }[]; pending_items: Record<string, unknown>[] }
+  const diff = () => rpc<Diff>('public_diff', 'synthetic-dialogue', 'local-v1')
+  assert.deepEqual((await diff()).pending_items, [])
+
+  await pg.query(`insert into corpus.pending_correction_publication
+    (dataset_revision_id, terms_versions, legacy_contributor_id, legacy_submitted_through)
+    values ($1, array['pending-terms'], $2, statement_timestamp())`, [dataset, author.id])
+  await pg.query("update corpus.agent_tokens set terms_version = 'pending-terms' where id = $1", [reviewer.token])
+  const before = (await diff()).pending_items
+  assert.deepEqual(before, [{ source_sample_id: 'dialogue-a-03', source_group_id: 'dialogue-a', task_version: 1,
+    reading: correction.corrected_reading, quality_control_version: 'reading_review_qc/1', status: 'pending_verification' }])
+  const claimSecond = await claim(db, reviewer)
+  assert.equal(claimSecond.items[0].sample_id, claimFirst.items[0].sample_id)
+  await submit(db, reviewer, claimSecond, randomUUID(), resultsFor(claimSecond, correction))
+  assert.deepEqual((await diff()).pending_items, [{ ...before[0], status: 'under_review' }])
+  await rpc('operator_review', claimFirst.items[0].sample_id, 'reading_review', 1, correction, 'operator', false)
+  const after = await diff()
+  assert.deepEqual(after.pending_items, [])
+  assert.equal(after.items[0].reading, correction.corrected_reading)
+
+  const unconsented = await claim(db, oldTerms)
+  await submit(db, oldTerms, unconsented, randomUUID(), resultsFor(unconsented, correction))
+  assert.deepEqual((await diff()).pending_items, [])
+  await pg.query("update corpus.agent_tokens set terms_version = 'pending-terms' where id = $1", [oldTerms.token])
+  assert.equal((await diff()).pending_items.length, 1)
+  await rpc('disable_contributor', oldTerms.id, 'test invalidation')
+  assert.deepEqual((await diff()).pending_items, [])
+})

@@ -1,4 +1,4 @@
-name: Publish verified corrections
+name: Publish reading corrections
 
 on:
   schedule:
@@ -27,7 +27,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
-      - name: Check the latest verified corrections
+      - name: Check the latest correction snapshot
         id: diff
         run: node scripts/prepare-public-diff.mjs "$CORRECTIONS_API" "$HF_DATASET" "$RUNNER_TEMP/corpus-diff"
       - name: Install the Hugging Face CLI
@@ -42,4 +42,4 @@ jobs:
         if: steps.diff.outputs.changed == 'true'
         env:
           HF_OIDC_RESOURCE: datasets/Miwa-Keita/azooKey-agentic-corpus
-        run: hf upload "$HF_DATASET" "$RUNNER_TEMP/corpus-diff" . --repo-type dataset --commit-message 'Update verified reading corrections'
+        run: hf upload "$HF_DATASET" "$RUNNER_TEMP/corpus-diff" . --repo-type dataset --commit-message 'Update reading corrections'
