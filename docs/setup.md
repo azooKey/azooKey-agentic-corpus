@@ -43,7 +43,7 @@ Wrangler は Custom Domain として `corpus.azookey.com` を割り当てます�
 | `TERMS_URL` | 公開した参加条件ページの URL |
 | `PILOT_GITHUB_IDS` | 招待した GitHub ユーザーの数値 ID をカンマ区切りで指定する場合に設定 |
 
-サーバー用 secret key は暗号化された Secret に設定します。`TERMS_VERSION` と `TERMS_URL` が揃うとトークンを発行できます。公開する参加条件には、提出物の利用・公開、保管する参加者情報、表示設定、問い合わせ先を記載します。リポジトリの `participation.txt` は開発用の下書きです。招待制で架空データを試す Pilot では `/pilot-participation.txt` を使えます。対象者の ID は `gh api users/<login> --jq .id` で確認できます。
+サーバー用 secret key は暗号化された Secret に設定します。`TERMS_VERSION` と `TERMS_URL` が揃うとトークンを発行できます。公開する参加条件には、提出物の利用・公開、保管する参加者情報、表示設定、問い合わせ先を記載します。一般参加を受け付ける場合は `PILOT_GITHUB_IDS` を設定せず、`TERMS_URL` に `/participation.txt` を設定します。招待制の運用では `/pilot-participation.txt` を使えます。対象者の ID は `gh api users/<login> --jq .id` で確認できます。
 
 公開後に、管理者自身の GitHub ログイン、トークン発行・失効、架空データでの claim と submit を確認します。実データの登録・配布は [運用ガイド](operations.md) を参照してください。
 

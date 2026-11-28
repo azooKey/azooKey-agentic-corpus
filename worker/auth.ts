@@ -72,9 +72,11 @@ export async function contributor(request: Request, env: Env, outgoing: Headers)
   }
   if (error?.status && error.status >= 500) throw new ApiError('AUTH_UNAVAILABLE', 503, true)
   if (!data.user) throw new ApiError('SIGN_IN_REQUIRED', 401)
+  const githubIdentities = data.user.identities?.filter(identity => identity.provider === 'github') ?? []
+  if (!githubIdentities.length) throw new ApiError('GITHUB_SIGN_IN_REQUIRED', 403)
   if (env.PILOT_GITHUB_IDS !== undefined) {
     const allowed = env.PILOT_GITHUB_IDS.split(',').map(id => id.trim()).filter(Boolean)
-    const eligible = data.user.identities?.some(identity => identity.provider === 'github' && allowed.includes(identity.id))
+    const eligible = githubIdentities.some(identity => allowed.includes(identity.id))
     if (!eligible) throw new ApiError('PILOT_INVITE_REQUIRED', 403)
   }
   const metadata = data.user.user_metadata

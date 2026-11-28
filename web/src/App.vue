@@ -129,6 +129,7 @@ function showError(error: unknown) {
     TOKEN_ISSUANCE_LIMIT: '1日の発行上限に達しました。時間をおいて試してください。',
     TERMS_CHANGED: '参加条件が更新されました。ページを再読み込みして確認してください。',
     SIGN_IN_REQUIRED: 'セッションが切れました。再度ログインしてください。',
+    GITHUB_SIGN_IN_REQUIRED: '参加するには GitHub でログインしてください。',
     PARTICIPATION_CLOSED: '現在、新規トークンの発行は停止しています。',
     RATE_LIMITED: 'アクセスが集中しています。少し待ってから試してください。',
   }

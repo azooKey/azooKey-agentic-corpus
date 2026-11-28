@@ -90,7 +90,7 @@ test('GitHub login and callback use a server-side PKCE cookie; portal mutations 
   assert.equal(result.headers.get('Cache-Control'), 'no-store')
 })
 
-test('pilot invitations use the verified GitHub identity and ignore editable profile claims', async t => {
+test('public participation requires a GitHub identity; optional invitations use the verified GitHub ID', async t => {
   const { contributor } = await import('../worker/auth')
   const userId = 'e2ca4d2c-597a-4db4-b9d5-4b4535fb2473'
   const origin = 'https://corpus.example.test'
@@ -115,13 +115,15 @@ test('pilot invitations use the verified GitHub identity and ignore editable pro
     rpcCalls++
     return Response.json(userId)
   })
-  await assert.rejects(contributor(request, invited, new Headers()), /PILOT_INVITE_REQUIRED/)
+  const { PILOT_GITHUB_IDS: _, ...open } = invited
+  await assert.rejects(contributor(request, open, new Headers()), /GITHUB_SIGN_IN_REQUIRED/)
   githubIdentity = '41'
   await assert.rejects(contributor(request, invited, new Headers()), /PILOT_INVITE_REQUIRED/)
   assert.equal(rpcCalls, 0)
+  assert.equal(await contributor(request, open, new Headers()), userId)
   githubIdentity = '42'
   assert.equal(await contributor(request, invited, new Headers()), userId)
-  assert.equal(rpcCalls, 1)
+  assert.equal(rpcCalls, 2)
 })
 
 test('correction history requires a signed-in contributor', async () => {
