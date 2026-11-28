@@ -74,6 +74,7 @@ test('license gate, independent verification, idempotency, releases and invalida
   const { pg, rpc, dataset } = db
   await pg.exec('set role anon')
   await assert.rejects(rpc('stats_public'), /permission denied/)
+  await assert.rejects(rpc('public_diff', 'synthetic-dialogue', 'local-v1'), /permission denied/)
   await assert.rejects(rpc('corrections_me', randomUUID(), 0), /permission denied/)
   await assert.rejects(pg.query('select * from corpus.samples'), /permission denied/)
   await pg.exec('reset role; set role service_role')
@@ -95,6 +96,8 @@ test('license gate, independent verification, idempotency, releases and invalida
     'select auth_user_id from corpus.contributors where id = $1', [first.id])).rows[0].auth_user_id, 'alice'), first.id)
   assert.equal((await claim(db, first)).status, 'no_tasks')
   await assert.rejects(rpc('release_create', dataset, 'unapproved', 'diff'), /EXPORT_NOT_ALLOWED/)
+  const publicDiff = () => rpc<{ items: unknown[] } | null>('public_diff', 'synthetic-dialogue', 'local-v1')
+  assert.equal(await publicDiff(), null)
   await rpc('dataset_policy', dataset, { ...approved, allow_raw_export: false })
   await assert.rejects(rpc('import', dataset, rows), /PAUSE_REQUIRED/)
   const request = randomUUID()
@@ -123,6 +126,7 @@ test('license gate, independent verification, idempotency, releases and invalida
   assert.deepEqual(await rpc<CorrectionList>('corrections_me', independent.id, 0), { items: [], has_more: false })
   const listed = await rpc<CorrectionList>('corrections_me', first.id, 0)
   assert.equal(listed.items[0].status, 'pending')
+  assert.deepEqual((await publicDiff())?.items, [])
   assert.equal(listed.items[0].before_reading, 'ジャアニホンバシニシヨッカ')
   assert.equal(listed.items[0].after_reading, correction.corrected_reading)
   await rpc('update_profile', first.id, true)
@@ -172,6 +176,10 @@ test('license gate, independent verification, idempotency, releases and invalida
   const output = await rpc<{ row_data: Record<string, unknown> }[]>('release_page', dataset, 'v1', 0)
   assert.equal(output[0].row_data.reading, correction.corrected_reading)
   assert.equal(output[0].row_data.text, undefined)
+  assert.deepEqual((await publicDiff())?.items, [{
+    source_sample_id: output[0].row_data.source_sample_id, source_group_id: 'dialogue-a', task_version: 1,
+    reading: correction.corrected_reading, quality_control_version: output[0].row_data.quality_control_version,
+  }])
   await rpc('release_publish', dataset, 'v1', 'https://huggingface.co/datasets/example/corpus')
   const published = await rpc<{ datasets: { releases: { version: string }[] }[] }>('stats_public')
   assert.equal(published.datasets[0].releases[0].version, 'v1')
@@ -179,6 +187,7 @@ test('license gate, independent verification, idempotency, releases and invalida
   assert.deepEqual(await rpc('disable_contributor', first.id, 'test rollback'), { invalidated: 1, recomputed: 1 })
   assert.equal((await rpc<{ verified: number }>('stats_public')).verified, 0)
   assert.equal((await rpc<{ rows: number }>('release_create', dataset, 'v2', 'diff')).rows, 0)
+  assert.deepEqual((await publicDiff())?.items, [])
   assert.deepEqual(await rpc('release_create', dataset, 'v1', 'diff'), manifest)
   assert.deepEqual(await rpc('release_page', dataset, 'v1', 0), output)
   await assert.rejects(claim(db, first), /CONTRIBUTOR_DISABLED/)

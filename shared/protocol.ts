@@ -71,6 +71,7 @@ export interface PublicStats {
     checked: number
     verified: number
     corrections: number
+    corrections_url?: string
     releases: { version: string; created_at: string; mode: 'corpus' | 'diff'; url: string }[]
   }[]
   leaderboard: {

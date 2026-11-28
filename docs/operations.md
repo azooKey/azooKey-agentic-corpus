@@ -61,5 +61,13 @@ npm run ops -- publish-link <dataset-id> v0.1.0 https://huggingface.co/datasets/
 
 Hugging Face へ出す際は、出典・帰属・用途・品質結果を Dataset Card に記載し、元データの条件に従います。Hugging Face で実際に公開した後に `publish-link` を実行すると、サイトのデータセット欄にもリンクが出ます。
 
+### Wikipedia の修正差分を定期公開する
+
+`.github/workflows/publish-corrections.yml` は毎時15分ごろに、公開が許可された版の検証済み修正を確認します。差分 JSONL と出典・件数・SHA-256 を含むマニフェストを生成し、前回から変化があるときにだけ同じコミットで更新します。初回は修正が0件であればファイルの公開を待ちます。後日取り消された修正は最新ファイルから外れます。以前の版は Hugging Face のコミット履歴から参照できます。
+
+Hugging Face のデータセット設定で Trusted Publisher を作成し、GitHub Actions の `repository`、`branch`、`workflow` を `azooKey/azooKey-agentic-corpus`、`main`、`publish-corrections.yml` に設定します。Actions の手動実行では、修正がまだない場合も Hugging Face との認証を確認します。
+
+対象のデータセットで `allow_result_export` を有効にします。Worker の `PUBLIC_DIFF_DATASET` に `slug/revision`、`PUBLIC_DIFF_REPO` に `owner/dataset` を指定すると、サイトのデータセット欄に配布先が表示されます。
+
 DB のバックアップには通常の Supabase の手順を使います。エクスポートは成果物の公開・学習連携用です。[Supabase のバックアップ手順](https://supabase.com/docs/guides/platform/backups)
 

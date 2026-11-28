@@ -452,7 +452,8 @@ onUnmounted(() => window.clearInterval(refreshTimer))
             <p class="note">{{ number(dataset.verified) }} 件検証済み · {{ number(dataset.corrections) }} 件修正</p>
             <p class="note">{{ dataset.attribution }}</p>
             <a class="text-link" :href="dataset.source_url" rel="noreferrer">配布元</a>
-            <ul v-if="dataset.releases.length" class="releases">
+            <ul v-if="dataset.corrections_url || dataset.releases.length" class="releases">
+              <li v-if="dataset.corrections_url"><a :href="dataset.corrections_url" rel="noreferrer">修正差分を Hugging Face で見る</a></li>
               <li v-for="release in dataset.releases" :key="release.version"><a :href="release.url" rel="noreferrer">{{ release.version }}</a> · {{ release.mode === 'diff' ? '修正差分' : 'コーパス' }}</li>
             </ul>
           </article>

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import {
   claimRequest, issueRequest, leaseRequest, profileRequest, revokeRequest, sessionRequest,
-  submissionRequest, type PersonalStats, type TokenSummary,
+  submissionRequest, type PersonalStats, type PublicStats, type TokenSummary,
 } from '../shared/protocol'
 import { taskDefinition, taskDefinitions } from '../shared/tasks'
 import { authAction, checkOrigin, contributor } from './auth'
@@ -115,7 +115,11 @@ async function portalRoute(request: Request, env: Env, headers: Headers, path: s
 }
 
 async function publicStats(env: Env, datasetsOnly: boolean) {
-  const stats = await rpcClient(env)<{ datasets: unknown }>('stats_public')
+  const stats = await rpcClient(env)<PublicStats>('stats_public')
+  if (env.PUBLIC_DIFF_DATASET && env.PUBLIC_DIFF_REPO && /^[\w.-]+\/[\w.-]+$/.test(env.PUBLIC_DIFF_REPO)) {
+    const dataset = stats.datasets.find(item => `${item.slug}/${item.revision}` === env.PUBLIC_DIFF_DATASET)
+    if (dataset) dataset.corrections_url = `https://huggingface.co/datasets/${env.PUBLIC_DIFF_REPO}`
+  }
   return json(datasetsOnly ? stats.datasets : stats)
 }
 
@@ -141,6 +145,12 @@ async function route(request: Request, env: Env, headers: Headers) {
   if (pathname === '/api/v1/portal/config' && request.method === 'GET') {
     return json({ configured: Boolean(env.SUPABASE_URL && env.SUPABASE_PUBLISHABLE_KEY && env.SUPABASE_SECRET_KEY),
       terms: participationTerms(env) })
+  }
+  const diff = pathname.match(/^\/api\/v1\/datasets\/([a-z0-9-]{1,64})\/([a-zA-Z0-9._-]{1,80})\/corrections$/)
+  if (diff && request.method === 'GET') {
+    const snapshot = await rpcClient(env)('public_diff', { p_slug: diff[1], p_revision: diff[2] })
+    if (!snapshot) throw new ApiError('NOT_FOUND', 404)
+    return json(snapshot)
   }
   if (['/api/v1/stats/public', '/api/v1/datasets'].includes(pathname) && request.method === 'GET') {
     return publicStats(env, pathname.endsWith('/datasets'))

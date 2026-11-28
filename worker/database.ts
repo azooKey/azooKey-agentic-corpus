@@ -11,6 +11,8 @@ export interface Env {
   TERMS_VERSION?: string
   TERMS_URL?: string
   PILOT_GITHUB_IDS?: string
+  PUBLIC_DIFF_DATASET?: string
+  PUBLIC_DIFF_REPO?: string
 }
 
 const errors: Record<string, number> = {

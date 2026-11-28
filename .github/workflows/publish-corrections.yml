@@ -1,0 +1,45 @@
+name: Publish verified corrections
+
+on:
+  schedule:
+    - cron: '15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-corrections
+
+jobs:
+  publish:
+    if: github.repository == 'azooKey/azooKey-agentic-corpus' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HF_DATASET: Miwa-Keita/azooKey-agentic-corpus
+      CORRECTIONS_API: https://corpus.azookey.com/api/v1/datasets/jawiki/local-2025-02-04-v1/corrections
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - name: Check the latest verified corrections
+        id: diff
+        run: node scripts/prepare-public-diff.mjs "$CORRECTIONS_API" "$HF_DATASET" "$RUNNER_TEMP/corpus-diff"
+      - name: Install the Hugging Face CLI
+        if: steps.diff.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        run: pipx install 'huggingface_hub==1.19.0'
+      - name: Verify Hugging Face authentication
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          HF_OIDC_RESOURCE: datasets/Miwa-Keita/azooKey-agentic-corpus
+        run: hf auth token >/dev/null
+      - name: Upload the changed files
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          HF_OIDC_RESOURCE: datasets/Miwa-Keita/azooKey-agentic-corpus
+        run: hf upload "$HF_DATASET" "$RUNNER_TEMP/corpus-diff" . --repo-type dataset --commit-message 'Update verified reading corrections'
