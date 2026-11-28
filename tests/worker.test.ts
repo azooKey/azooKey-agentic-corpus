@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import worker from '../worker/index'
-import { hashToken, newAgentToken, type Env } from '../worker/database'
+import { hashToken, newAgentToken, rpcClient, type Env } from '../worker/database'
 import { normalizeReading, taskDefinition } from '../shared/tasks'
 import { issueRequest } from '../shared/protocol'
+import { errorResponse } from '../worker/http'
 
 const env: Env = {
   ASSETS: { fetch: async () => new Response('static') },
@@ -50,6 +51,20 @@ test('the API requires a scoped bearer token and returns machine-readable rate e
   })
   assert.equal(limited.status, 429)
   assert.equal(limited.headers.get('Retry-After'), '60')
+})
+
+test('token issuance errors expose the next eligibility time', async t => {
+  const retryAt = new Date(Date.now() + 7_200_000).toISOString()
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    code: 'P0001', message: 'TOKEN_ISSUANCE_LIMIT', details: retryAt,
+  }, { status: 400 }))
+  const rpc = rpcClient({ ...env, SUPABASE_URL: 'https://db.example.test', SUPABASE_SECRET_KEY: 'test-server-key' })
+  const response = await rpc<Response>('token_create').catch(errorResponse)
+  assert.equal(response.status, 429)
+  assert.ok(Math.abs(Number(response.headers.get('Retry-After')) - 7_200) <= 1)
+  assert.deepEqual(await response.json(), {
+    error: { code: 'TOKEN_ISSUANCE_LIMIT', retryable: false, detail: { retry_at: retryAt } },
+  })
 })
 
 test('GitHub login and callback use a server-side PKCE cookie; portal mutations require same origin', async t => {

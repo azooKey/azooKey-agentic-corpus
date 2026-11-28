@@ -60,7 +60,7 @@ const totals = computed(() => [
 ])
 
 class RequestError extends Error {
-  constructor(readonly status: number, readonly code: string) { super(code) }
+  constructor(readonly status: number, readonly code: string, readonly retryAt?: string) { super(code) }
 }
 
 async function api<T>(path: string, body?: object): Promise<T> {
@@ -71,7 +71,9 @@ async function api<T>(path: string, body?: object): Promise<T> {
   } : undefined)
   if (!response.ok) {
     const error = await response.json().catch(() => ({}))
-    throw new RequestError(response.status, error.error?.code ?? 'UNKNOWN')
+    const retryAt = error.error?.detail?.retry_at
+    throw new RequestError(response.status, error.error?.code ?? 'UNKNOWN',
+      typeof retryAt === 'string' && Number.isFinite(Date.parse(retryAt)) ? retryAt : undefined)
   }
   return response.json()
 }
@@ -156,7 +158,7 @@ function showError(error: unknown) {
     ACTIVE_LEASE: '最後のタスクが配布中です。提出または返却が終わってから発行してください。',
     TOKEN_NOT_FOUND: 'トークンの状態が変わりました。参加状況を更新してください。',
     TOKEN_QUOTA_REMAINING: 'まだ配布枠が残っています。参加状況を更新してください。',
-    TOKEN_ISSUANCE_LIMIT: '1日の発行上限に達しました。時間をおいて試してください。',
+    TOKEN_ISSUANCE_LIMIT: '直近24時間での発行上限（10回）に達しました。',
     TERMS_CHANGED: '参加条件が更新されました。ページを再読み込みして確認してください。',
     SIGN_IN_REQUIRED: 'セッションが切れました。再度ログインしてください。',
     GITHUB_SIGN_IN_REQUIRED: '参加するには GitHub でログインしてください。',
@@ -167,6 +169,10 @@ function showError(error: unknown) {
   feedback.value = error instanceof RequestError
     ? messages[error.code] ?? '処理に失敗しました。時間をおいて試してください。'
     : '通信に失敗しました。時間をおいて試してください。'
+  if (error instanceof RequestError && error.code === 'TOKEN_ISSUANCE_LIMIT' && error.retryAt) {
+    const retryAt = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(error.retryAt))
+    feedback.value += `${retryAt}以降に発行できます。`
+  }
 }
 
 async function action(callback: () => Promise<void>) {

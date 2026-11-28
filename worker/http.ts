@@ -6,6 +6,7 @@ export class ApiError extends Error {
     readonly status: number,
     readonly retryable = false,
     readonly detail?: unknown,
+    readonly retryAt?: Date,
   ) {
     super(code)
   }
@@ -65,7 +66,10 @@ export function errorResponse(error: unknown) {
   const response = json({
     error: { code: failure.code, retryable: failure.retryable, detail: failure.detail },
   }, failure.status)
-  if (failure.status === 429) response.headers.set('Retry-After', '60')
+  if (failure.status === 429) {
+    const seconds = failure.retryAt ? Math.max(1, Math.ceil((failure.retryAt.getTime() - Date.now()) / 1_000)) : 60
+    response.headers.set('Retry-After', String(seconds))
+  }
   return response
 }
 

@@ -340,12 +340,20 @@ test('reissuing an exhausted token preserves the final lease and the issuance li
   assert.equal((await submit(db, first, last, randomUUID(), resultsFor(last, { verdict: 'correct' }))).accepted, 1)
   assert.equal((await stats()).tokens[0].has_active_lease, false)
 
-  await pg.query(`insert into corpus.agent_tokens (contributor_id, secret_hash, quota, terms_version, expires_at, revoked_at)
-    select $1, encode(sha256(i::text::bytea), 'hex'), 1, 'previous', now(), now() from generate_series(1, 3) i`, [first.id])
-  await assert.rejects(reissue(), /TOKEN_ISSUANCE_LIMIT/)
+  await pg.query(`insert into corpus.agent_tokens (contributor_id, secret_hash, quota, terms_version, created_at, expires_at, revoked_at)
+    select $1, encode(sha256(i::text::bytea), 'hex'), 1, 'previous',
+      now() - make_interval(hours => i), now(), now() from generate_series(1, 9) i`, [first.id])
+  await assert.rejects(reissue(), (error: unknown) => {
+    assert.ok(error instanceof Error && 'detail' in error && typeof error.detail === 'string')
+    assert.equal(error.message, 'TOKEN_ISSUANCE_LIMIT')
+    const hoursUntilRetry = (Date.parse(error.detail) - Date.now()) / 3_600_000
+    assert.ok(hoursUntilRetry > 14.99 && hoursUntilRetry <= 15.01)
+    return true
+  })
   assert.equal((await stats()).tokens[0].id, first.token)
   assert.equal((await claim(db, first)).status, 'quota_exhausted')
-  await pg.query("update corpus.agent_tokens set created_at = now() - interval '25 hours' where contributor_id = $1 and revoked_at is not null", [first.id])
+  await pg.query(`update corpus.agent_tokens set created_at = now() - interval '25 hours'
+    where contributor_id = $1 and created_at < now() - interval '3 hours 30 minutes'`, [first.id])
   await assert.rejects(reissue(100_001), /agent_tokens_quota_check/)
   assert.equal((await stats()).tokens[0].id, first.token)
   const next = await reissue()

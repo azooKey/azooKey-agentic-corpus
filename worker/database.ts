@@ -39,6 +39,12 @@ const errors: Record<string, number> = {
 
 function databaseError(error: PostgrestError) {
   if (error.code === 'P0001' && Object.hasOwn(errors, error.message)) {
+    if (error.message === 'TOKEN_ISSUANCE_LIMIT' && error.details) {
+      const retryAt = new Date(error.details)
+      if (Number.isFinite(retryAt.getTime())) {
+        return new ApiError(error.message, errors[error.message], false, { retry_at: retryAt.toISOString() }, retryAt)
+      }
+    }
     return new ApiError(error.message, errors[error.message])
   }
   console.error('Supabase RPC failure', error.code || 'network')
