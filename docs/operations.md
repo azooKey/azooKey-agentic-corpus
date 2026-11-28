@@ -25,9 +25,9 @@ node --env-file=.dev.vars --import tsx scripts/ops.ts --help
 
 ## 品質確認
 
-同一参加者への同一サンプルの再配布を避けます。修正・保留・除外、無作為抽出グループ、および通常の `correct` 判定の約5%を、別の参加者に盲検で再配布します。修正と除外は運営レビューの一致を確認します。異なる結果を人手で調停する場合は、その理由を残します。確認済みの回答が一件だけの `correct` は暫定扱いです。
+同一参加者への同一サンプルの再配布を避けます。修正・保留・除外、無作為抽出グループ、および通常の `correct` 判定の約5%を、別の参加者に盲検で再配布します。別々の参加者の判定が一致すれば自動で確定します。修正の場合は、正規化した修正後の読みも一致する必要があります。判定や修正後の読みが食い違ったものはレビュー中になり、運営が原文と文脈を確認して調停できます。調停の理由を記録します。確認済みの回答が一件だけの `correct` は暫定扱いです。
 
-`npm run ops -- queue <dataset-id>` で、運営レビューが必要なサンプルと原文を最大100件取得できます。次のページは最後の sample_id を第2引数に指定します。まず原文から独立に読みを判断します。根拠の確認で過去の提出が必要な場合は `inspect <sample-id>` を使います。判断を次の形式にして `npm run ops -- review private/review.json` で登録します。
+`npm run ops -- queue <dataset-id>` で、判定が食い違っているサンプルと原文を最大100件取得できます。次のページは最後の sample_id を第2引数に指定します。まず原文から独立に読みを判断します。根拠の確認で過去の提出が必要な場合は `inspect <sample-id>` を使います。判断を次の形式にして `npm run ops -- review private/review.json` で登録します。
 
 ```json
 {
@@ -35,7 +35,7 @@ node --env-file=.dev.vars --import tsx scripts/ops.ts --help
   "task_type": "reading_review",
   "task_version": 1,
   "reviewer": "operator-id",
-  "adjudicate": false,
+  "adjudicate": true,
   "result": {
     "verdict": "incorrect",
     "corrected_reading": "ジャアニッポンバシニシヨッカ",

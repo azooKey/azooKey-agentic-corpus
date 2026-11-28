@@ -17,7 +17,7 @@ type Lease = {
 }
 type Person = Awaited<ReturnType<typeof participant>>
 
-async function database() {
+async function database(beforeMigration?: string) {
   const pg = new PGlite()
   await pg.exec(`
     create role anon; create role authenticated; create role service_role;
@@ -26,6 +26,7 @@ async function database() {
       provider_id text not null, identity_data jsonb not null, last_sign_in_at timestamptz);
   `)
   for (const filename of (await readdir('supabase/migrations')).sort()) {
+    if (filename === beforeMigration) break
     await pg.exec(await readFile(`supabase/migrations/${filename}`, 'utf8'))
   }
   async function rpc<T>(name: string, ...args: unknown[]) {
@@ -151,11 +152,9 @@ test('license gate, independent verification, idempotency, releases and invalida
   const verification = await claim(db, independent)
   assert.equal(verification.items[0].sample_id, lease.items[0].sample_id)
   await submit(db, independent, verification, randomUUID(), resultsFor(verification, correction))
-  assert.equal((await rpc<{ verified: number }>('stats_public')).verified, 0)
-  const queue = await rpc<{ sample_id: string; result?: unknown }[]>('review_queue', dataset, 100)
-  assert.equal(queue[0].sample_id, lease.items[0].sample_id)
-  assert.equal(queue[0].result, undefined)
-  await rpc('operator_review', lease.items[0].sample_id, 'reading_review', 1, correction, 'operator', false)
+  assert.equal((await rpc<{ verified: number }>('stats_public')).verified, 1)
+  assert.deepEqual(await rpc('review_queue', dataset, 100), [])
+  assert.deepEqual((await rpc<{ reviews: unknown[] }>('inspect', lease.items[0].sample_id)).reviews, [])
   await rpc('update_profile', first.id, true)
   const stats = await rpc<PublicActivity & { total: number; verified: number; corrections: number }>('stats_public')
   assert.deepEqual([stats.total, stats.verified, stats.corrections], [5, 1, 1])
@@ -436,12 +435,10 @@ test('pending publication requires consent and tracks status through adoption', 
   await pg.query("update corpus.agent_tokens set terms_version = 'pending-terms' where id = $1", [reviewer.token])
   const before = (await diff()).pending_items
   assert.deepEqual(before, [{ source_sample_id: 'dialogue-a-03', source_group_id: 'dialogue-a', task_version: 1,
-    reading: correction.corrected_reading, quality_control_version: 'reading_review_qc/1', status: 'pending_verification' }])
+    reading: correction.corrected_reading, quality_control_version: 'reading_review_qc/2', status: 'pending_verification' }])
   const claimSecond = await claim(db, reviewer)
   assert.equal(claimSecond.items[0].sample_id, claimFirst.items[0].sample_id)
   await submit(db, reviewer, claimSecond, randomUUID(), resultsFor(claimSecond, correction))
-  assert.deepEqual((await diff()).pending_items, [{ ...before[0], status: 'under_review' }])
-  await rpc('operator_review', claimFirst.items[0].sample_id, 'reading_review', 1, correction, 'operator', false)
   const after = await diff()
   assert.deepEqual(after.pending_items, [])
   assert.equal(after.items[0].reading, correction.corrected_reading)
@@ -453,4 +450,54 @@ test('pending publication requires consent and tracks status through adoption', 
   assert.equal((await diff()).pending_items.length, 1)
   await rpc('disable_contributor', oldTerms.id, 'test invalidation')
   assert.deepEqual((await diff()).pending_items, [])
+})
+
+test('existing agreements are backfilled while disagreements remain available for adjudication', async t => {
+  const migration = '20261128001600_verify_matching_readings.sql'
+  const db = await database(migration)
+  t.after(() => db.pg.close())
+  const { pg, rpc, dataset } = db
+  await rpc('import', dataset, await fixtureRows())
+  await rpc('dataset_policy', dataset, approved)
+  const first = await participant(db, 'paul', 5)
+  const second = await participant(db, 'quinn', 5)
+  const correction = { verdict: 'incorrect', corrected_reading: 'ジャアニッポンバシニシヨッカ' }
+  const correct = { verdict: 'correct' }
+  const invalid = { verdict: 'invalid', reason: '原文が欠落' }
+  async function compare(firstResult: object, secondResult: object) {
+    const initial = await claim(db, first)
+    await submit(db, first, initial, randomUUID(), resultsFor(initial, firstResult))
+    const verification = await claim(db, second)
+    assert.equal(verification.items[0].sample_id, initial.items[0].sample_id)
+    await submit(db, second, verification, randomUUID(), resultsFor(verification, secondResult))
+    return initial.items[0].sample_id
+  }
+  const agreed = await compare(correction, correction)
+  const disputed = await compare(correction, correct)
+  const excluded = await compare(invalid, { ...invalid, reason: '抽出時に破損' })
+  type ReviewQueue = { sample_id: string; result?: unknown }[]
+  const queue = () => rpc<ReviewQueue>('review_queue', dataset, 100)
+  assert.equal((await queue()).length, 3)
+  await pg.exec(await readFile(`supabase/migrations/${migration}`, 'utf8'))
+  const remaining = await queue()
+  assert.equal(remaining.length, 1)
+  assert.equal(remaining[0].sample_id, disputed)
+  assert.equal(remaining[0].result, undefined)
+  type Resolution = { state: string; qc_version: string; operator_review_id: string | null; result: { verdict: string } }
+  const inspect = (id: string) => rpc<{ resolution: Resolution }>('inspect', id)
+  for (const [id, verdict] of [[agreed, 'incorrect'], [excluded, 'invalid']]) {
+    const { resolution } = await inspect(id)
+    assert.equal(resolution.state, 'verified')
+    assert.equal(resolution.qc_version, 'reading_review_qc/2')
+    assert.equal(resolution.result.verdict, verdict)
+    assert.equal(resolution.operator_review_id, null)
+  }
+  const resolved = await rpc<Resolution>('operator_review', disputed, 'reading_review', 1, correct, 'operator', true)
+  assert.equal(resolved.state, 'verified')
+  assert.equal(resolved.result.verdict, 'correct')
+  assert.ok(resolved.operator_review_id)
+  assert.deepEqual(await queue(), [])
+  const diff = await rpc<{ items: { reading: string }[] }>('public_diff', 'synthetic-dialogue', 'local-v1')
+  assert.equal(diff.items.length, 1)
+  assert.equal(diff.items[0].reading, correction.corrected_reading)
 })
