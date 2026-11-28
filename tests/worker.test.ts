@@ -153,3 +153,31 @@ test('only HTTPS reaches the production site or agent router', async () => {
   assert.equal(local.status, 200)
   assert.equal(local.headers.get('Strict-Transport-Security'), null)
 })
+
+test('both public stats endpoints share a canonical edge snapshot and its expiration', async t => {
+  const origin = 'https://corpus.example.test'
+  const stats = { total: 4, datasets: [{ slug: 'test' }] }
+  const expiry = new Date(Date.now() + 40_000).toISOString()
+  const cached = new Map<string, Response>()
+  Object.defineProperty(globalThis, 'caches', { configurable: true, value: { default: {
+    match: async (key: Request) => cached.get(key.url)?.clone(),
+    put: async (key: Request, value: Response) => { cached.set(key.url, value.clone()) },
+  } } })
+  t.after(() => Reflect.deleteProperty(globalThis, 'caches'))
+  let rpcCalls = 0
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    assert.match(String(input), /\/rpc\/corpus_stats_public_cached$/)
+    rpcCalls++
+    return Response.json({ stats, expires_at: expiry })
+  })
+  const configured = { ...env, SUPABASE_URL: 'https://db.example.test', SUPABASE_SECRET_KEY: 'test-secret' }
+  const storage: Promise<unknown>[] = []
+  const ctx = { waitUntil: (task: Promise<unknown>) => storage.push(task) }
+  const publicStats = await worker.fetch(new Request(origin + '/api/v1/stats/public?ignored=true'), configured, ctx)
+  assert.deepEqual(await publicStats.json(), stats)
+  assert.match(publicStats.headers.get('Cache-Control') ?? '', /^public, max-age=(39|40)$/)
+  await Promise.all(storage)
+  const datasets = await worker.fetch(new Request(origin + '/api/v1/datasets?also=ignored'), configured, ctx)
+  assert.deepEqual(await datasets.json(), stats.datasets)
+  assert.equal(rpcCalls, 1)
+})

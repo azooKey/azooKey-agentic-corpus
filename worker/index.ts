@@ -117,16 +117,34 @@ async function portalRoute(request: Request, env: Env, headers: Headers, path: s
   throw new ApiError('NOT_FOUND', 404)
 }
 
-async function publicStats(env: Env, datasetsOnly: boolean) {
-  const stats = await rpcClient(env)<PublicStats>('stats_public')
+type WorkerContext = { waitUntil(task: Promise<unknown>): void }
+type StatsSnapshot = { stats: PublicStats; expires_at: string }
+
+function statsCacheControl(snapshot: StatsSnapshot) {
+  const seconds = Math.max(0, Math.floor((Date.parse(snapshot.expires_at) - Date.now()) / 1000))
+  return `public, max-age=${seconds}`
+}
+
+async function publicStats(request: Request, env: Env, datasetsOnly: boolean, ctx?: WorkerContext) {
+  const cache = (globalThis.caches as CacheStorage & { default?: Cache } | undefined)?.default
+  const cacheKey = new Request(new URL('/api/_cache/public-stats-v1', request.url))
+  let snapshot: StatsSnapshot | undefined = await cache?.match(cacheKey)
+    .then(response => response?.json()).catch(() => undefined)
+  if (!snapshot || Date.parse(snapshot.expires_at) <= Date.now()) {
+    snapshot = await rpcClient(env)<StatsSnapshot>('stats_public_cached')
+    if (cache && ctx) {
+      ctx.waitUntil(cache.put(cacheKey, json(snapshot, 200, statsCacheControl(snapshot))).catch(() => {}))
+    }
+  }
+  const { stats } = snapshot
   if (env.PUBLIC_DIFF_DATASET && env.PUBLIC_DIFF_REPO && /^[\w.-]+\/[\w.-]+$/.test(env.PUBLIC_DIFF_REPO)) {
     const dataset = stats.datasets.find(item => `${item.slug}/${item.revision}` === env.PUBLIC_DIFF_DATASET)
     if (dataset) dataset.corrections_url = `https://huggingface.co/datasets/${env.PUBLIC_DIFF_REPO}`
   }
-  return json(datasetsOnly ? stats.datasets : stats)
+  return json(datasetsOnly ? stats.datasets : stats, 200, statsCacheControl(snapshot))
 }
 
-async function route(request: Request, env: Env, headers: Headers) {
+async function route(request: Request, env: Env, headers: Headers, ctx?: WorkerContext) {
   const { pathname } = new URL(request.url)
   if (pathname.startsWith('/auth/')) {
     if (pathname === '/auth/callback' && request.method === 'GET') return authAction(request, env, headers, pathname)
@@ -156,7 +174,7 @@ async function route(request: Request, env: Env, headers: Headers) {
     return json(snapshot)
   }
   if (['/api/v1/stats/public', '/api/v1/datasets'].includes(pathname) && request.method === 'GET') {
-    return publicStats(env, pathname.endsWith('/datasets'))
+    return publicStats(request, env, pathname.endsWith('/datasets'), ctx)
   }
   if (['/api/v1/stats/me', '/api/v1/corrections/me'].includes(pathname) || pathname.startsWith('/api/v1/portal/')) {
     return portalRoute(request, env, headers, pathname)
@@ -166,7 +184,7 @@ async function route(request: Request, env: Env, headers: Headers) {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: WorkerContext): Promise<Response> {
     const url = new URL(request.url)
     const secure = url.protocol === 'https:'
     if (!secure && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
@@ -181,7 +199,7 @@ export default {
     const headers = new Headers()
     let response: Response
     try {
-      response = await route(request, env, headers)
+      response = await route(request, env, headers, ctx)
     } catch (error) {
       if (!(error instanceof ApiError)) console.error('Unexpected request error', error instanceof Error ? error.name : 'unknown')
       response = errorResponse(error)

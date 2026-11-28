@@ -356,3 +356,58 @@ test('reissuing an exhausted token preserves the final lease and the issuance li
   const continued = await rpc<Lease>('claim', nextHash, session.session_id, randomUUID(), 1)
   assert.notEqual(continued.items[0].sample_id, last.items[0].sample_id)
 })
+
+test('session limits apply to new work while retries and final submissions still work', async t => {
+  const db = await database()
+  t.after(() => db.pg.close())
+  const { pg, rpc, dataset } = db
+  await rpc('import', dataset, await fixtureRows())
+  await rpc('dataset_policy', dataset, approved)
+  const first = await participant(db, 'karin', 1)
+  const create = (hash: string, request = randomUUID(), harness = 'test-harness') => rpc<{ session_id: string; remaining_quota: number }>(
+    'create_session', hash, request, harness, '', '', supported)
+  const final = await claim(db, first)
+  assert.equal(final.remaining_quota, 0)
+  await assert.rejects(create(first.hash, randomUUID(), 'second-harness'), /SESSION_QUOTA_EXHAUSTED/)
+  assert.equal((await create(first.hash, first.request)).session_id, first.session)
+  await assert.rejects(create(first.hash, first.request, 'wrong-harness'), /REQUEST_CONFLICT/)
+  assert.equal((await submit(db, first, final, randomUUID(), resultsFor(final, { verdict: 'correct' }))).accepted, 1)
+  assert.equal((await pg.query('select 1 from corpus.agents where contributor_id = $1', [first.id])).rows.length, 1)
+
+  const second = await participant(db, 'lena', 1)
+  for (let i = 1; i < 20; i++) await create(second.hash, randomUUID(), `harness-${i}`)
+  await assert.rejects(create(second.hash), /SESSION_TOKEN_LIMIT/)
+  assert.equal((await create(second.hash, second.request)).session_id, second.session)
+
+  await rpc('token_revoke', second.id, second.token)
+  const replacementHash = 'd'.repeat(64)
+  const replacement = await rpc<{ id: string }>('token_create', second.id, replacementHash, 1, 'test')
+  for (let i = 0; i < 20; i++) await create(replacementHash, randomUUID(), `new-harness-${i}`)
+  await rpc('token_revoke', second.id, replacement.id)
+  const lastHash = 'e'.repeat(64)
+  await rpc('token_create', second.id, lastHash, 1, 'test')
+  await assert.rejects(create(lastHash, randomUUID(), 'third-token-harness'), /SESSION_CONTRIBUTOR_LIMIT/)
+  assert.equal((await pg.query('select 1 from corpus.agents where contributor_id = $1', [second.id])).rows.length, 40)
+  await pg.query(`update corpus.sessions set created_at = now() - interval '25 hours' where token_id = $1`, [second.token])
+  await create(lastHash)
+})
+
+test('the public stats snapshot is shared for 45 seconds and can only be loaded by the Worker', async t => {
+  const db = await database()
+  t.after(() => db.pg.close())
+  const { pg, rpc, dataset } = db
+  type Snapshot = { stats: { total: number }; expires_at: string }
+  await pg.exec('set role anon')
+  await assert.rejects(rpc('stats_public_cached'), /permission denied/)
+  await pg.exec('reset role; set role service_role')
+  const initial = await rpc<Snapshot>('stats_public_cached')
+  assert.equal(initial.stats.total, 0)
+  assert.ok(Math.abs(Date.parse(initial.expires_at) - Date.now() - 45_000) < 1000)
+  await pg.exec('reset role')
+  await rpc('import', dataset, await fixtureRows())
+  await rpc('dataset_policy', dataset, approved)
+  assert.equal((await rpc<Snapshot['stats']>('stats_public')).total, 5)
+  assert.deepEqual(await rpc('stats_public_cached'), initial)
+  await pg.exec("update corpus.public_stats_cache set expires_at = now() - interval '1 second'")
+  assert.equal((await rpc<Snapshot>('stats_public_cached')).stats.total, 5)
+})
