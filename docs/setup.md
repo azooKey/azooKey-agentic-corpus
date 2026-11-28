@@ -16,7 +16,7 @@ Supabase CLI を使います。リンク先が新しいコーパス専用プロ�
 ```sh
 supabase login
 supabase link --project-ref <project-ref>
-supabase db push
+supabase db push --remote=<project-ref>
 ```
 
 API の公開スキーマに既定の `public` を含めます。`corpus` は非公開スキーマです。運営 CLI と Worker が使う RPC は `service_role` のみに許可されています。
@@ -31,7 +31,7 @@ npx wrangler login
 npm run deploy
 ```
 
-Cloudflare の Worker 設定から Custom Domain として `corpus.azookey.com` を割り当てられます。zone の管理権限とホスト名の空きを確認してください。公開するオリジンが決まったら、以下を Worker の Variables and Secrets に設定します。
+Wrangler は Custom Domain として `corpus.azookey.com` を割り当てます。初回は zone の管理権限とホスト名の空きを確認してください。以下を Worker の Variables and Secrets に設定します。Worker に設定済みの変数は再デプロイ時にも維持されます。
 
 | 名前 | 値 |
 | --- | --- |
