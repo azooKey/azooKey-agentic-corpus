@@ -92,14 +92,13 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 2px; }
 .activity figcaption { display: flex; justify-content: space-between; align-items: flex-start; gap: .5rem; }
 .activity-total { color: var(--accent); white-space: nowrap; }
 .activity-total span { font-size: .9rem; padding-left: .23rem; }
-.activity-bars { display: grid; grid-template-columns: repeat(13, minmax(0, 1fr)); gap: .15rem; height: 88px; margin-top: .7rem; border-bottom: 1px solid #d9cdd2; background: linear-gradient(to bottom, #e6dce0 1px, transparent 1px) top / 100% 50%; }
-.activity-bar { background: transparent; padding: 0 .18rem; border: none; display: flex; align-items: stretch; justify-content: center; min-width: 0; }
-.activity-bar progress { width: min(100%, 1.05rem); height: 100%; display: block; writing-mode: vertical-lr; direction: rtl; appearance: none; border: 0; background: transparent; }
-.activity-bar progress::-webkit-progress-bar { background: #ebe2e685; border-radius: 2px 2px 0 0; }
-.activity-bar progress::-webkit-progress-value { background: #a7677e; }
-.activity-bar progress::-moz-progress-bar { background: #a7677e; }
-.activity-bar.is-selected progress::-webkit-progress-value, .activity-bar:hover progress::-webkit-progress-value { background: var(--accent); }
-.activity-bar.is-selected progress::-moz-progress-bar, .activity-bar:hover progress::-moz-progress-bar { background: var(--accent); }
+.activity-bars { display: grid; grid-template-columns: repeat(13, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); gap: .15rem; height: 88px; margin-top: .7rem; border-bottom: 1px solid #d9cdd2; background: linear-gradient(to bottom, #e6dce0 1px, transparent 1px) top / 100% 50%; overflow: clip; }
+.activity-bar { position: relative; background: transparent; padding: 0 .18rem; border: none; display: flex; align-items: flex-end; justify-content: center; min-width: 0; min-height: 0; }
+.activity-bar::before, .activity-column { display: block; width: min(calc(100% - .36rem), 1.05rem); border-radius: 2px 2px 0 0; }
+.activity-bar::before { position: absolute; inset-block: 0; content: ""; background: #ebe2e685; }
+.activity-column { position: relative; max-height: 100%; background: #a7677e; }
+.activity-bar.is-selected .activity-column, .activity-bar:hover .activity-column { background: var(--accent); }
+.activity-bar:focus-visible { outline-offset: -2px; }
 .activity-axis { display: flex; justify-content: space-between; color: var(--muted); font-size: .8rem; margin-top: .25rem; }
 .activity-detail { margin-top: .45rem; color: var(--muted); font-size: .875rem; font-variant-numeric: tabular-nums; }
 

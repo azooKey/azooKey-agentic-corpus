@@ -325,7 +325,8 @@ onUnmounted(() => window.clearInterval(refreshTimer))
                 :aria-label="date(bucket.starts_at) + 'から2時間の提出 ' + number(bucket.submitted) + '件'"
                 :aria-pressed="bucket.starts_at === currentBucket?.starts_at"
                 @click="selectedBucket = bucket.starts_at">
-                <progress :value="bucket.submitted" :max="chartMaximum" aria-hidden="true"></progress>
+                <span class="activity-column" aria-hidden="true"
+                  :style="{ height: (100 * bucket.submitted / chartMaximum) + '%' }"></span>
               </button>
             </div>
             <div v-if="activity.length" class="activity-axis" aria-hidden="true"><span>24時間前</span><span>現在</span></div>
