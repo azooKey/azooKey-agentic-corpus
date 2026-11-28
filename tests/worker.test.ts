@@ -22,6 +22,12 @@ test('versioned schemas, data normalization, and unconfigured portal', async () 
     assert.ok(definition.result_schema)
   }
   assert.equal(normalizeReading('にっぽん ﾊﾞｼ'), 'ニッポンバシ')
+  assert.equal(normalizeReading(' とうきょう Tokyo　 Medical Association ヲ ヨム '),
+    'トウキョウTokyo Medical Associationヲヨム')
+  assert.equal(normalizeReading('U.S. Army'), 'U.S. Army')
+  assert.deepEqual(taskDefinition('reading_review', 1)?.parseResult({
+    verdict: 'incorrect', corrected_reading: 'とおく Tokyo Medical Association ヘ',
+  }), { verdict: 'incorrect', corrected_reading: 'トオクTokyo Medical Associationヘ' })
   assert.deepEqual(taskDefinition('reading_review', 1)?.parseResult({ verdict: 'incorrect', corrected_reading: 'にっぽんばし' }),
     { verdict: 'incorrect', corrected_reading: 'ニッポンバシ' })
   assert.throws(() => taskDefinition('reading_review', 1)?.parseResult({ verdict: 'invalid' }))

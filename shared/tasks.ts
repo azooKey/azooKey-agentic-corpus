@@ -3,7 +3,7 @@ import { z } from 'zod'
 export const sampleId = z.uuid()
 const reading = z.string().max(800).refine(value => {
   const canonical = normalizeReading(value)
-  return /[\p{Script=Katakana}\p{Script=Latin}\p{Number}\p{P}\p{S}ー]/u.test(canonical) && /^[\p{Script=Katakana}\p{Script=Latin}\p{Number}\p{P}\p{S}\p{Mark}\u200dー]+$/u.test(canonical)
+  return /[\p{Script=Katakana}\p{Script=Latin}\p{Number}\p{P}\p{S}ー]/u.test(canonical) && /^[\p{Script=Katakana}\p{Script=Latin}\p{Number}\p{P}\p{S}\p{Mark}\u200dー ]+$/u.test(canonical)
 }, 'カタカナに正規化できる読みを指定してください。')
 const reason = z.string().trim().min(1).max(500)
 const sourceText = z.string().max(400).refine(value => value.trim().length > 0)
@@ -27,7 +27,7 @@ const readingResult = z.discriminatedUnion('verdict', [
 export function normalizeReading(value: string): string {
   return value.normalize('NFKC')
     .replace(/[ぁ-ゖゝゞ]/gu, character => String.fromCodePoint(character.codePointAt(0)! + 0x60))
-    .replace(/\s/gu, '')
+    .replace(/(\p{Script=Latin}[.'’]*)\s+(?=\p{Script=Latin})|\s+/gu, (_match, letter: string | undefined) => letter ? letter + ' ' : '')
 }
 
 function parseReadingResult(value: unknown) {
