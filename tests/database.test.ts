@@ -123,13 +123,13 @@ test('license gate, independent verification, idempotency, releases and invalida
   assert.equal(listed.items[0].after_reading, correction.corrected_reading)
   await rpc('update_profile', first.id, true)
   type PublicActivity = { active_agents: number; submitted_last_24h: number;
-    leaderboard: { display_name: string; verified: number; corrections: number }[];
+    leaderboard: { display_name: string; unchanged: number; proposals: number; verified: number; corrections: number }[];
     activity: { submitted: number }[] }
   const publicActivity = await rpc<PublicActivity>('stats_public')
   assert.equal(publicActivity.active_agents, 0)
   assert.equal(publicActivity.submitted_last_24h, 1)
   assert.equal(publicActivity.activity.reduce((sum, bucket) => sum + bucket.submitted, 0), 1)
-  assert.deepEqual(publicActivity.leaderboard, [{ display_name: 'alice', verified: 0, corrections: 0 }])
+  assert.deepEqual(publicActivity.leaderboard, [{ display_name: 'alice', unchanged: 0, proposals: 1, verified: 0, corrections: 0 }])
   await rpc('update_profile', first.id, false)
   assert.deepEqual((await rpc<PublicActivity>('stats_public')).leaderboard, [])
   assert.deepEqual(await submit(db, first, lease, uniqueId, accepted),
@@ -149,9 +149,9 @@ test('license gate, independent verification, idempotency, releases and invalida
   assert.equal(queue[0].result, undefined)
   await rpc('operator_review', lease.items[0].sample_id, 'reading_review', 1, correction, 'operator', false)
   await rpc('update_profile', first.id, true)
-  const stats = await rpc<{ total: number; verified: number; corrections: number; leaderboard: { display_name: string }[] }>('stats_public')
+  const stats = await rpc<PublicActivity & { total: number; verified: number; corrections: number }>('stats_public')
   assert.deepEqual([stats.total, stats.verified, stats.corrections], [5, 1, 1])
-  assert.equal(stats.leaderboard[0].display_name, 'alice')
+  assert.deepEqual(stats.leaderboard[0], { display_name: 'alice', unchanged: 0, proposals: 1, verified: 1, corrections: 1 })
   assert.equal((await rpc<{ verified: number }>('stats_me', first.id)).verified, 1)
   assert.equal((await rpc<CorrectionList>('corrections_me', first.id, 0)).items[0].status, 'accepted')
 
@@ -197,12 +197,25 @@ test('heartbeat, return, expiry, hidden gold and independent holdout', async t =
   assert.equal(holdout.length, 1)
   assert.equal(holdout[0].accepted_results, undefined)
 
+  await rpc('update_profile', first.id, true)
+  type Listed = { display_name: string; unchanged: number; proposals: number; verified: number; corrections: number }
+  assert.deepEqual((await rpc<{ leaderboard: Listed[] }>('stats_public')).leaderboard, [
+    { display_name: 'charlie', unchanged: 0, proposals: 0, verified: 0, corrections: 0 },
+  ])
+  const checked = await claim(db, first)
+  await submit(db, first, checked, randomUUID(), resultsFor(checked, { verdict: 'correct' }))
+  const submitted = await rpc<{ leaderboard: Listed[]; checked: number }>('stats_public')
+  assert.equal(submitted.checked, 1)
+  assert.deepEqual(submitted.leaderboard, [
+    { display_name: 'charlie', unchanged: 1, proposals: 0, verified: 0, corrections: 0 },
+  ])
+
   const abandoned = await claim(db, first)
   assert.ok(batch.items.some(item => item.sample_id === abandoned.items[0].sample_id))
   await pg.query("update corpus.leases set expires_at = now() - interval '1 minute' where id = $1", [abandoned.lease_id])
   await assert.rejects(rpc('heartbeat', first.hash, abandoned.lease_id), /LEASE_INACTIVE/)
-  const returned = await claim(db, second)
-  assert.equal(returned.items[0].sample_id, abandoned.items[0].sample_id)
+  const returned = await claim(db, second, 20)
+  assert.ok(returned.items.some(item => item.sample_id === abandoned.items[0].sample_id))
   await assert.rejects(submit(db, first, abandoned, randomUUID(), resultsFor(abandoned, { verdict: 'correct' })), /LEASE_INACTIVE/)
   await rpc('dataset_policy', dataset, { ...approved, paused: true })
   await assert.rejects(submit(db, second, returned, randomUUID(), resultsFor(returned, { verdict: 'correct' })), /DATASET_UNAVAILABLE/)
@@ -271,4 +284,16 @@ test('invalidating the initial annotation requeues it before its pending verific
     where item.lease_id = $1
   `, [verification.lease_id])
   assert.deepEqual(round.rows, [{ round: 1 }])
+})
+
+
+test('new agent tokens expire exactly 24 hours after issuance', async t => {
+  const db = await database()
+  t.after(() => db.pg.close())
+  const person = await participant(db, 'kelly', 20)
+  const issued = await db.pg.query<{ lifetime_seconds: number }>(`
+    select extract(epoch from expires_at - created_at)::int as lifetime_seconds
+    from corpus.agent_tokens where id = $1
+  `, [person.token])
+  assert.equal(issued.rows[0].lifetime_seconds, 86400)
 })

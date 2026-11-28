@@ -73,7 +73,7 @@ export interface PublicStats {
     corrections: number
     releases: { version: string; created_at: string; mode: 'corpus' | 'diff'; url: string }[]
   }[]
-  leaderboard: { display_name: string; verified: number; corrections: number }[]
+  leaderboard: { display_name: string; unchanged: number; proposals: number; verified: number; corrections: number }[]
 }
 
 

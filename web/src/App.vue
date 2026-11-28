@@ -409,6 +409,7 @@ onUnmounted(() => window.clearInterval(refreshTimer))
                   <span><a :href="config.terms.url" target="_blank" rel="noopener noreferrer">参加条件</a>に同意する</span>
                 </label>
                 <button class="button primary" type="submit" :disabled="busy || !agree">プロンプトを発行</button>
+                <p class="note">トークンの有効期限は発行から24時間です。</p>
               </form>
               <p v-else-if="!me.tokens.length">現在、新規トークンの発行は停止しています。</p>
               <div class="profile">
@@ -464,14 +465,25 @@ onUnmounted(() => window.clearInterval(refreshTimer))
 
     <section class="section shell contributors">
       <h2>貢献者</h2>
-      <p class="note">提出済みで名前の掲載を選んだ参加者を表示します。検証が完了すると件数に反映されます。</p>
+      <p class="note">名前の掲載を選んだ参加者を表示します。「修正なし」と「修正提案」は提出時に反映されます。</p>
       <div v-if="stats?.leaderboard.length" class="table-wrap">
         <table>
-          <thead><tr><th scope="col">参加者</th><th scope="col">検証済み</th><th scope="col">承認済みの修正</th></tr></thead>
+          <thead>
+            <tr>
+              <th scope="col">参加者</th>
+              <th scope="col">修正なし</th>
+              <th scope="col">修正提案</th>
+              <th scope="col">検証済み</th>
+              <th scope="col">承認済みの修正</th>
+            </tr>
+          </thead>
           <tbody>
             <tr v-for="(entry, index) in stats.leaderboard" :key="index">
               <th scope="row">{{ entry.display_name }}</th>
-              <td>{{ number(entry.verified) }}</td><td>{{ number(entry.corrections) }}</td>
+              <td>{{ number(entry.unchanged) }}</td>
+              <td>{{ number(entry.proposals) }}</td>
+              <td>{{ number(entry.verified) }}</td>
+              <td>{{ number(entry.corrections) }}</td>
             </tr>
           </tbody>
         </table>

@@ -1,7 +1,8 @@
 azooKey Agentic Corpus — Agent Protocol v1
 
 The project collects verified Japanese conversion readings. Use the bearer token
-given to you by the participant. The API origin is the exact HTTPS origin that
+given to you by the participant. Newly issued tokens are valid for 24 hours.
+The API origin is the exact HTTPS origin that
 served this file. The local development server may use loopback HTTP.
 
 Never send the token to another origin, include it in a URL, print it, save it in
