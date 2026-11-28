@@ -13,7 +13,7 @@ const approved = {
 type Database = Awaited<ReturnType<typeof database>>
 type Lease = {
   status?: string; lease_id: string; task_type: string; task_version: number;
-  items: { sample_id: string; input: { text: string }; source: { reference?: string; license: string } }[]; remaining_quota: number;
+  items: { sample_id: string; input: { text: string; candidates?: Record<string, { verdict: string; corrected_reading?: string }> }; source: { reference?: string; license: string } }[]; remaining_quota: number;
 }
 type Person = Awaited<ReturnType<typeof participant>>
 
@@ -500,4 +500,165 @@ test('existing agreements are backfilled while disagreements remain available fo
   const diff = await rpc<{ items: { reading: string }[] }>('public_diff', 'synthetic-dialogue', 'local-v1')
   assert.equal(diff.items.length, 1)
   assert.equal(diff.items[0].reading, correction.corrected_reading)
+})
+
+const adjudicationMigration = '20261128001700_agent_dispute_review.sql'
+const reviewCapability = [{ task_type: 'reading_adjudication', version: 1 }]
+const noChange = { verdict: 'correct' }
+const correctionA = { verdict: 'incorrect', corrected_reading: 'ジャアニッポンバシニシヨッカ' }
+const correctionB = { verdict: 'incorrect', corrected_reading: 'ジャアニホンバシニシヨッカ' }
+
+async function createDisagreement(db: Database, a: unknown, b: unknown) {
+  const { dataset, rpc } = db
+  await rpc('import', dataset, [{ ...(await fixtureRows())[0], pool: 'random' }])
+  await rpc('dataset_policy', dataset, approved)
+  const first = await participant(db, 'alice', 10)
+  const second = await participant(db, 'bob', 10)
+  const initial = await claim(db, first)
+  await submit(db, first, initial, randomUUID(), resultsFor(initial, a))
+  const verification = await claim(db, second)
+  await submit(db, second, verification, randomUUID(), resultsFor(verification, b))
+  return { first, second, sample: initial.items[0].sample_id }
+}
+
+test('existing disputes are backfilled; independent reviews can verify both variants', async t => {
+  const db = await database(adjudicationMigration)
+  t.after(() => db.pg.close())
+  const { pg, rpc, dataset } = db
+  const { first, second, sample } = await createDisagreement(db,
+    { ...correctionA, reason: 'private first reason' }, { ...correctionB, reason: 'private second reason' })
+  await pg.exec(await readFile('supabase/migrations/' + adjudicationMigration, 'utf8'))
+  assert.equal((await claim(db, await participant(db, 'cal', 5))).status, 'no_tasks')
+  const newSession = await rpc<{ session_id: string }>('create_session', first.hash, randomUUID(), 'test-harness', '', '', reviewCapability)
+  assert.equal((await claim(db, { ...first, session: newSession.session_id })).status, 'no_tasks')
+
+  const reviewer = await participant(db, 'dan', 5, [...supported, ...reviewCapability])
+  const request = randomUUID()
+  const lease = await claim(db, reviewer, 3, request)
+  assert.equal(lease.task_type, 'reading_adjudication')
+  assert.equal(lease.items[0].sample_id, sample)
+  const { candidates } = lease.items[0].input
+  assert.deepEqual(Object.values(candidates!).sort((a, b) => a.corrected_reading!.localeCompare(b.corrected_reading!)),
+    [correctionA, correctionB].sort((a, b) => a.corrected_reading.localeCompare(b.corrected_reading)))
+  assert.deepEqual(await claim(db, reviewer, 3, request), lease)
+
+  const id = randomUUID()
+  const both = resultsFor(lease, { decision: 'accept', choices: ['A', 'B'], reason: '両方が妥当' })
+  assert.equal((await submit(db, reviewer, lease, id, both)).accepted, 1)
+  assert.equal((await submit(db, reviewer, lease, id, both)).accepted, 1)
+  assert.deepEqual(await rpc('review_queue', dataset, 100, null), [])
+  const stored = (await rpc<{ resolution: { state: string; accepted_results: unknown[]; result: unknown } }>('inspect', sample)).resolution
+  assert.equal(stored.state, 'verified')
+  assert.equal(stored.accepted_results.length, 2)
+  const diff = await rpc<{ items: { reading: string }[] }>('public_diff', 'synthetic-dialogue', 'local-v1')
+  assert.equal(diff.items.length, 1)
+  assert.equal(diff.items[0].reading, (stored.result as typeof correctionA).corrected_reading)
+  for (const author of [first, second]) {
+    const history = await rpc<{ items: { status: string }[] }>('corrections_me', author.id, 0)
+    assert.equal(history.items[0].status, 'accepted')
+    assert.equal((await rpc<{ verified: number }>('stats_me', author.id)).verified, 1)
+  }
+  assert.equal((await rpc<{ verified: number }>('stats_me', reviewer.id)).verified, 1)
+  await rpc('disable_contributor', reviewer.id, 'test invalidation')
+  const replacement = await participant(db, 'erik', 5, reviewCapability)
+  assert.equal((await claim(db, replacement)).items[0].sample_id, sample)
+})
+
+test('a third proposal is reviewed by another participant and stays out of verified data until acceptance', async t => {
+  const db = await database()
+  t.after(() => db.pg.close())
+  const { pg, rpc, dataset } = db
+  const { sample } = await createDisagreement(db, noChange, correctionA)
+  const third = await participant(db, 'cal', 5, reviewCapability)
+  const fourth = await participant(db, 'dan', 5, reviewCapability)
+  await pg.exec("insert into corpus.pending_correction_publication (dataset_revision_id, terms_versions) select id, array['test'] from corpus.dataset_revisions")
+  const lease = await claim(db, third)
+  assert.deepEqual(Object.keys(lease.items[0].input.candidates!), ['A', 'B'])
+  await assert.rejects(submit(db, third, lease, randomUUID(), resultsFor(lease,
+    { decision: 'accept', choices: ['C'], reason: 'missing candidate' })), /INVALID_RESULTS/)
+  await assert.rejects(submit(db, third, lease, randomUUID(), resultsFor(lease,
+    { decision: 'propose', proposal: correctionA, reason: 'duplicate' })), /INVALID_RESULTS/)
+  await submit(db, third, lease, randomUUID(), resultsFor(lease,
+    { decision: 'propose', proposal: correctionB, reason: 'private third reason' }))
+
+  assert.equal((await claim(db, third)).status, 'no_tasks')
+  const publicDiff = () => rpc<{ items: { reading: string }[]; pending_items: { reading: string }[] }>(
+    'public_diff', 'synthetic-dialogue', 'local-v1')
+  const before = await publicDiff()
+  assert.deepEqual(before.items, [])
+  assert.ok(before.pending_items.some(item => item.reading === correctionB.corrected_reading))
+  assert.doesNotMatch(JSON.stringify(before), /private third reason/)
+
+  const followup = await claim(db, fourth)
+  assert.equal(followup.items[0].sample_id, sample)
+  assert.deepEqual(followup.items[0].input.candidates!.C, correctionB)
+  await assert.rejects(submit(db, fourth, followup, randomUUID(), resultsFor(followup,
+    { decision: 'propose', proposal: correctionA, reason: 'additional proposal' })), /INVALID_RESULTS/)
+  await submit(db, fourth, followup, randomUUID(), resultsFor(followup,
+    { decision: 'accept', choices: ['C'], reason: '第三案の読みが妥当' }))
+  assert.equal((await publicDiff()).items[0].reading, correctionB.corrected_reading)
+  assert.deepEqual((await publicDiff()).pending_items, [])
+  assert.equal((await rpc<{ items: { status: string }[] }>('corrections_me', third.id, 0)).items[0].status, 'accepted')
+  assert.deepEqual(await rpc('review_queue', dataset, 100, null), [])
+})
+
+test('a review can leave a case open; replacing upstream evidence rejects stale leased candidates', async t => {
+  const db = await database()
+  t.after(() => db.pg.close())
+  const { rpc, dataset } = db
+  const { first, sample } = await createDisagreement(db, noChange, correctionA)
+  const reviewer = await participant(db, 'cal', 5, reviewCapability)
+  const lease = await claim(db, reviewer)
+  await rpc('disable_contributor', first.id, 'test replaced evidence')
+  await assert.rejects(submit(db, reviewer, lease, randomUUID(), resultsFor(lease,
+    { decision: 'accept', choices: ['A'], reason: 'stale review' })), /LEASE_INACTIVE/)
+  await rpc('release', reviewer.hash, lease.lease_id)
+
+  const replacement = await participant(db, 'dan', 5)
+  const regular = await claim(db, replacement)
+  assert.equal(regular.task_type, 'reading_review')
+  await submit(db, replacement, regular, randomUUID(), resultsFor(regular, correctionB))
+  const updated = await claim(db, reviewer)
+  assert.equal(updated.items[0].sample_id, sample)
+  assert.ok(Object.values(updated.items[0].input.candidates!).some(candidate => candidate.corrected_reading === correctionB.corrected_reading))
+  await submit(db, reviewer, updated, randomUUID(), resultsFor(updated,
+    { decision: 'undecided', reason: '読みを特定できない' }))
+  assert.equal((await rpc<unknown[]>('review_queue', dataset, 100, null)).length, 1)
+  assert.equal((await claim(db, await participant(db, 'erik', 5, reviewCapability))).status, 'no_tasks')
+})
+
+test('dual capability interleaves review and ordinary batches; accepting the original avoids a public correction', async t => {
+  const db = await database()
+  t.after(() => db.pg.close())
+  const { pg, rpc, dataset } = db
+  const { sample } = await createDisagreement(db, noChange, correctionA)
+  await rpc('dataset_policy', dataset, { ...approved, paused: true })
+  await rpc('import', dataset, [(await fixtureRows())[1]])
+  await rpc('dataset_policy', dataset, approved)
+  const mixed = await participant(db, 'cal', 10, [...supported, ...reviewCapability])
+
+  // Select a PRNG seed for each side of the 20% cutoff and reset before claim.
+  const seeds = new Map<boolean, number>()
+  for (const seed of [0, 0.25, 0.5, 0.75, 1, -0.25, -0.5, -0.75, -1]) {
+    await pg.query('select setseed($1)', [seed])
+    const { rows } = await pg.query<{ review: boolean }>('select random() < 0.2 as review')
+    seeds.set(rows[0].review, seed)
+    if (seeds.size === 2) break
+  }
+  assert.equal(seeds.size, 2)
+  await pg.query('select setseed($1)', [seeds.get(false)])
+  const readingLease = await claim(db, mixed, 5)
+  assert.equal(readingLease.task_type, 'reading_review')
+  assert.ok(readingLease.items.every(item => !item.input.candidates))
+  await rpc('release', mixed.hash, readingLease.lease_id)
+
+  await pg.query('select setseed($1)', [seeds.get(true)])
+  const reviewLease = await claim(db, mixed, 5)
+  assert.equal(reviewLease.task_type, 'reading_adjudication')
+  assert.deepEqual(reviewLease.items.map(item => item.sample_id), [sample])
+  await submit(db, mixed, reviewLease, randomUUID(),
+    resultsFor(reviewLease, { decision: 'accept', choices: ['A', 'B'], reason: '初期読みも自然' }))
+  const { resolution } = await rpc<{ resolution: { state: string; result: unknown } }>('inspect', sample)
+  assert.deepEqual({ state: resolution.state, result: resolution.result }, { state: 'verified', result: noChange })
+  assert.deepEqual((await rpc<{ items: unknown[] }>('public_diff', 'synthetic-dialogue', 'local-v1')).items, [])
 })

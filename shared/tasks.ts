@@ -30,6 +30,17 @@ export function normalizeReading(value: string): string {
     .replace(/\s/gu, '')
 }
 
+function parseReadingResult(value: unknown) {
+  const parsed = readingResult.parse(value)
+  if (parsed.verdict === 'incorrect') {
+    return { ...parsed, corrected_reading: normalizeReading(parsed.corrected_reading) }
+  }
+  if (parsed.verdict === 'ambiguous' && parsed.alternative_readings) {
+    return { ...parsed, alternative_readings: [...new Set(parsed.alternative_readings.map(normalizeReading))] }
+  }
+  return parsed
+}
+
 const readingReview = {
   task_type: 'reading_review',
   version: 1,
@@ -42,14 +53,43 @@ const readingReview = {
     return { ...parsed, reading: normalizeReading(parsed.reading) }
   },
   parseResult(value: unknown) {
-    const parsed = readingResult.parse(value)
-    if (parsed.verdict === 'incorrect') {
-      return { ...parsed, corrected_reading: normalizeReading(parsed.corrected_reading) }
-    }
-    if (parsed.verdict === 'ambiguous' && parsed.alternative_readings) {
-      return { ...parsed, alternative_readings: [...new Set(parsed.alternative_readings.map(normalizeReading))] }
-    }
-    return parsed
+    return parseReadingResult(value)
+  },
+}
+
+const candidateKeys = z.enum(['A', 'B', 'C'])
+const readingCandidate = z.union([
+  z.strictObject({ verdict: z.enum(['correct', 'ambiguous', 'invalid']) }),
+  z.strictObject({ verdict: z.literal('incorrect'), corrected_reading: reading }),
+])
+const adjudicationInput = readingInput.extend({
+  candidates: z.strictObject({ A: readingCandidate, B: readingCandidate, C: readingCandidate.optional() }),
+})
+const adjudicationResult = z.discriminatedUnion('decision', [
+  z.strictObject({
+    decision: z.literal('accept'),
+    choices: z.array(candidateKeys).min(1).max(3).refine(choices => new Set(choices).size === choices.length),
+    reason,
+  }),
+  z.strictObject({ decision: z.literal('propose'), proposal: readingResult, reason }),
+  z.strictObject({ decision: z.literal('undecided'), reason }),
+])
+
+const readingAdjudication = {
+  task_type: 'reading_adjudication',
+  version: 1,
+  title: '読みの判定が割れたときのレビュー',
+  guidelines: '/guidelines/reading_adjudication/1.txt',
+  input: adjudicationInput,
+  result: adjudicationResult,
+  parseInput(value: unknown) {
+    return adjudicationInput.parse(value)
+  },
+  parseResult(value: unknown) {
+    const result = adjudicationResult.parse(value)
+    if (result.decision === 'propose') return { ...result, proposal: parseReadingResult(result.proposal) }
+    if (result.decision === 'accept') return { ...result, choices: result.choices.sort() }
+    return result
   },
 }
 
@@ -64,7 +104,7 @@ type TaskDefinition = {
   parseResult(value: unknown): unknown
 }
 
-export const taskDefinitions: readonly TaskDefinition[] = [readingReview]
+export const taskDefinitions: readonly TaskDefinition[] = [readingReview, readingAdjudication]
 
 export const capability = z.strictObject({
   task_type: z.string().max(64).regex(/^[a-z][a-z0-9_]*$/),

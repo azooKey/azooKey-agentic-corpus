@@ -14,13 +14,22 @@ test('versioned schemas, data normalization, and unconfigured portal', async () 
   const result = await worker.fetch(new Request('http://localhost/api/v1/task-definitions'), env)
   assert.equal(result.status, 200)
   const definitions = await result.json() as Record<string, unknown>[]
-  assert.deepEqual(definitions.map(value => [value.task_type, value.version]), [['reading_review', 1]])
-  assert.ok(definitions[0].input_schema)
-  assert.ok(definitions[0].result_schema)
+  assert.deepEqual(definitions.map(value => [value.task_type, value.version]),
+    [['reading_review', 1], ['reading_adjudication', 1]])
+  for (const definition of definitions) {
+    assert.ok(definition.input_schema)
+    assert.ok(definition.result_schema)
+  }
   assert.equal(normalizeReading('にっぽん ﾊﾞｼ'), 'ニッポンバシ')
   assert.deepEqual(taskDefinition('reading_review', 1)?.parseResult({ verdict: 'incorrect', corrected_reading: 'にっぽんばし' }),
     { verdict: 'incorrect', corrected_reading: 'ニッポンバシ' })
   assert.throws(() => taskDefinition('reading_review', 1)?.parseResult({ verdict: 'invalid' }))
+  const review = taskDefinition('reading_adjudication', 1)
+  assert.deepEqual(review?.parseResult({
+    decision: 'propose', proposal: { verdict: 'incorrect', corrected_reading: 'にっぽんばし' }, reason: '大阪の地名',
+  }), { decision: 'propose', proposal: { verdict: 'incorrect', corrected_reading: 'ニッポンバシ' }, reason: '大阪の地名' })
+  assert.throws(() => review?.parseResult({ decision: 'accept', choices: ['A', 'A'], reason: '重複' }))
+  assert.throws(() => review?.parseResult({ decision: 'undecided', reason: ' ' }))
   const portal = await worker.fetch(new Request('http://localhost/api/v1/portal/config'), env)
   assert.deepEqual(await portal.json(), { configured: false, terms: null })
   const statics = await worker.fetch(new Request('http://localhost/join.txt'), env)
