@@ -433,7 +433,7 @@ test('pending publication requires consent and tracks status through adoption', 
   const correction = { verdict: 'incorrect', corrected_reading: 'ジャアニッポンバシニシヨッカ', reason: 'internal' }
   const claimFirst = await claim(db, author)
   assert.equal((await submit(db, author, claimFirst, randomUUID(), resultsFor(claimFirst, correction))).accepted, 1)
-  type Diff = { items: { reading: string }[]; pending_items: Record<string, unknown>[] }
+  type Diff = { items: { reading: string; text?: string }[]; pending_items: Record<string, unknown>[] }
   const diff = () => rpc<Diff>('public_diff', 'synthetic-dialogue', 'local-v1')
   assert.deepEqual((await diff()).pending_items, [])
 
@@ -444,12 +444,18 @@ test('pending publication requires consent and tracks status through adoption', 
   const before = (await diff()).pending_items
   assert.deepEqual(before, [{ source_sample_id: 'dialogue-a-03', source_group_id: 'dialogue-a', task_version: 1,
     reading: correction.corrected_reading, quality_control_version: 'reading_review_qc/2', status: 'pending_verification' }])
+  await rpc('dataset_policy', dataset, approved)
+  assert.deepEqual((await diff()).pending_items, [{ ...before[0], text: claimFirst.items[0].input.text }])
+  assert.ok(!Object.hasOwn((await diff()).pending_items[0], 'reason'))
   const claimSecond = await claim(db, reviewer)
   assert.equal(claimSecond.items[0].sample_id, claimFirst.items[0].sample_id)
   await submit(db, reviewer, claimSecond, randomUUID(), resultsFor(claimSecond, correction))
   const after = await diff()
   assert.deepEqual(after.pending_items, [])
   assert.equal(after.items[0].reading, correction.corrected_reading)
+  assert.equal(after.items[0].text, claimFirst.items[0].input.text)
+  await rpc('dataset_policy', dataset, { ...approved, allow_raw_export: false })
+  assert.equal((await diff()).items[0].text, undefined)
 
   const unconsented = await claim(db, oldTerms)
   await submit(db, oldTerms, unconsented, randomUUID(), resultsFor(unconsented, correction))

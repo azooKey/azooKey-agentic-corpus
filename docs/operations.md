@@ -71,11 +71,11 @@ Hugging Face へ出す際は、出典・帰属・用途・品質結果を Datase
 
 `.github/workflows/publish-corrections.yml` は毎時15分ごろに公開対象を確認します。`data.jsonl` は検証・採用済みの修正です。`pending.jsonl` は公開に同意した参加者の検証中の案で、`status` は `pending_verification`（検証待ち）または `under_review`（レビュー中）です。採否が確定した案は最新版の `pending.jsonl` から外れます。以前の版は Hugging Face のコミット履歴から参照できます。
 
-`manifest.json` には各ファイルの件数と SHA-256 が入り、前回から内容が変わったときにだけ3つのファイルを同じコミットで更新します。検証済みの読みを利用する場合は `data.jsonl` を選びます。
+両方の JSONL の各行に、読みの対象文 (`text`) とその読み (`reading`)、記事の固定版リンク (`source_group_id`) が入ります。`manifest.json` には各 JSONL の件数と SHA-256、Dataset Card の SHA-256 が入ります。前回から内容が変わったときに JSONL、manifest、Dataset Card を同じコミットで更新します。検証済みの読みを利用する場合は `data.jsonl` を選びます。
 
 Hugging Face のデータセット設定で Trusted Publisher を作成し、GitHub Actions の `repository`、`branch`、`workflow` を `azooKey/azooKey-agentic-corpus`、`main`、`publish-corrections.yml` に設定します。Actions の手動実行では、修正がまだない場合も Hugging Face との認証を確認します。
 
-対象のデータセットで `allow_result_export` を有効にします。検証中の案を配布する版は `corpus.pending_correction_publication` に登録し、案の公開を明記した参加条件のバージョンを設定します。Worker の `PUBLIC_DIFF_DATASET` に `slug/revision`、`PUBLIC_DIFF_REPO` に `owner/dataset` を指定すると、サイトのデータセット欄に配布先が表示されます。
+原文付きで公開できる対象データセットで `allow_result_export` と `allow_raw_export` を有効にします。検証中の案を配布する版は `corpus.pending_correction_publication` に登録し、案の公開を明記した参加条件のバージョンを設定します。Worker の `PUBLIC_DIFF_DATASET` に `slug/revision`、`PUBLIC_DIFF_REPO` に `owner/dataset` を指定すると、サイトのデータセット欄に配布先が表示されます。
 
 DB のバックアップには通常の Supabase の手順を使います。エクスポートは成果物の公開・学習連携用です。[Supabase のバックアップ手順](https://supabase.com/docs/guides/platform/backups)
 
