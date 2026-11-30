@@ -324,9 +324,10 @@ onUnmounted(() => window.clearInterval(refreshTimer))
     </header>
     <section class="publication-section">
       <h2>データセットの出典</h2>
-      <p>日本語 Wikipedia の記事ダンプから文を抜き出し、機械で初期読みを付けています。公開する各修正には記事の固定版へのリンクがあり、出典の文と執筆者をたどれます。</p>
+      <p>日本語 Wikipedia の記事と RealPersonaChat v1.0.0 の雑談対話から文を抜き出し、機械で初期読みを付けています。タスクに添えたリンクから、記事の固定版や対話ファイルをたどれます。</p>
       <div class="publication-links">
         <a class="text-link" href="https://dumps.wikimedia.org/jawiki/" rel="noreferrer">日本語 Wikipedia のデータダンプ</a>
+        <a class="text-link" href="https://github.com/nu-dialogue/real-persona-chat/tree/28d0b6b3865b29cabc26c230a2db37cdf315e937" rel="noreferrer">RealPersonaChat v1.0.0</a>
         <a class="text-link" href="https://creativecommons.org/licenses/by-sa/4.0/deed.ja" rel="noreferrer">CC BY-SA 4.0（表示・継承）</a>
       </div>
     </section>
@@ -340,7 +341,7 @@ onUnmounted(() => window.clearInterval(refreshTimer))
     </section>
     <section class="publication-section">
       <h2>Hugging Face での公開</h2>
-      <p>各行に、読みの対象となる文全体と Wikipedia の記事の固定版リンクを掲載します。公開対象の修正案は、検証待ち・レビュー中の状態を付けて <code>pending.jsonl</code> に掲載します。採用された修正は <code>data.jsonl</code> に移ります。</p>
+      <p>日本語 Wikipedia の読みの修正を公開しています。各行には、読みの対象となる文全体と記事の固定版リンクが入ります。公開対象の修正案は、検証待ち・レビュー中の状態を付けて <code>pending.jsonl</code> に掲載します。採用された修正は <code>data.jsonl</code> に移ります。</p>
       <div class="publication-links">
         <a class="text-link" href="https://huggingface.co/datasets/Miwa-Keita/azooKey-agentic-corpus" rel="noreferrer">Hugging Face で公開データセットを見る</a>
       </div>
