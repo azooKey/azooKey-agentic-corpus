@@ -13,7 +13,7 @@ const approved = {
 type Database = Awaited<ReturnType<typeof database>>
 type Lease = {
   status?: string; lease_id: string; task_type: string; task_version: number;
-  items: { sample_id: string; input: { text: string; candidates?: Record<string, { verdict: string; corrected_reading?: string }> }; source: { reference?: string; license: string } }[]; remaining_quota: number;
+  items: { sample_id: string; input: { text: string; candidates?: Record<string, { verdict: string; corrected_reading?: string }> }; source: { dataset: string; reference?: string; license: string } }[]; remaining_quota: number;
 }
 type Person = Awaited<ReturnType<typeof participant>>
 
@@ -86,8 +86,9 @@ test('license gate, independent verification, idempotency, releases and invalida
   })
   await pg.exec('reset role')
   const rows = await fixtureRows()
-  assert.deepEqual(await rpc('import', dataset, rows), { inserted: 7, unchanged: 0 })
-  assert.deepEqual(await rpc('import', dataset, rows), { inserted: 0, unchanged: 7 })
+  const [target, ...remaining] = rows
+  assert.deepEqual(await rpc('import', dataset, [target]), { inserted: 1, unchanged: 0 })
+  assert.deepEqual(await rpc('import', dataset, [target]), { inserted: 0, unchanged: 1 })
   await assert.rejects(rpc('import', dataset, [{ ...rows[0], priority: 1 }]), /IMPORT_CONFLICT/)
 
   const first = await participant(db, 'alice', 2)
@@ -144,14 +145,18 @@ test('license gate, independent verification, idempotency, releases and invalida
   assert.deepEqual(await submit(db, first, lease, uniqueId, accepted),
     { accepted: 1, rejected: 0, remaining_quota: 1, status: 'pending_verification' })
   await assert.rejects(submit(db, first, lease, uniqueId, resultsFor(lease, { verdict: 'correct' })), /REQUEST_CONFLICT/)
+  const verification = await claim(db, independent)
+  assert.equal(verification.items[0].sample_id, lease.items[0].sample_id)
+  await submit(db, independent, verification, randomUUID(), resultsFor(verification, correction))
+
+  await rpc('dataset_policy', dataset, { ...approved, paused: true, allow_raw_export: false })
+  assert.deepEqual(await rpc('import', dataset, remaining), { inserted: 6, unchanged: 0 })
+  await rpc('dataset_policy', dataset, { ...approved, allow_raw_export: false })
   const next = await claim(db, first)
   assert.notEqual(next.items[0].sample_id, lease.items[0].sample_id)
   await rpc('release', first.hash, next.lease_id)
   assert.equal((await claim(db, first)).status, 'quota_exhausted')
 
-  const verification = await claim(db, independent)
-  assert.equal(verification.items[0].sample_id, lease.items[0].sample_id)
-  await submit(db, independent, verification, randomUUID(), resultsFor(verification, correction))
   assert.equal((await rpc<{ verified: number }>('stats_public')).verified, 1)
   assert.deepEqual(await rpc('review_queue', dataset, 100), [])
   assert.deepEqual((await rpc<{ reviews: unknown[] }>('inspect', lease.items[0].sample_id)).reviews, [])
@@ -242,6 +247,36 @@ test('heartbeat, return, expiry, hidden gold and independent holdout', async t =
   await assert.rejects(claim(db, second), /INVALID_TOKEN/)
 })
 
+test('an ordinary lease draws across datasets and checks every dataset policy', async t => {
+  const db = await database()
+  t.after(() => db.pg.close())
+  const { rpc, dataset } = db
+  const { id: additional } = await rpc<{ id: string }>('dataset_register', {
+    ...JSON.parse(await readFile('fixtures/dataset.json', 'utf8')), slug: 'other-dialogue',
+    name: 'Other dialogue', license: 'CC-BY-SA-4.0',
+  })
+  const [first, second, third] = await fixtureRows()
+  await rpc('import', dataset, [{ ...first, priority: 100 }])
+  await rpc('import', additional, [second, third])
+  await rpc('dataset_policy', dataset, approved)
+  await rpc('dataset_policy', additional, approved)
+  const person = await participant(db, 'alice', 10)
+  const request = randomUUID()
+  const lease = await claim(db, person, 3, request)
+  assert.deepEqual(lease.items.map(item => item.source.license).sort(), ['CC-BY-SA-4.0', 'CC-BY-SA-4.0', 'CC0-1.0'])
+  assert.deepEqual(await claim(db, person, 3, request), lease)
+
+  // Pause the dataset absent from the lease's first item.
+  const firstIsFixture = lease.items[0].source.license === 'CC0-1.0'
+  await rpc('dataset_policy', firstIsFixture ? additional : dataset, { ...approved, paused: true })
+  await assert.rejects(claim(db, person, 3, request), /DATASET_UNAVAILABLE/)
+  await assert.rejects(submit(db, person, lease, randomUUID(), resultsFor(lease, { verdict: 'correct' })), /DATASET_UNAVAILABLE/)
+  await rpc('release', person.hash, lease.lease_id)
+  const remaining = await claim(db, person, 3)
+  assert.deepEqual(remaining.items.map(item => item.source.license),
+    firstIsFixture ? ['CC0-1.0'] : ['CC-BY-SA-4.0', 'CC-BY-SA-4.0'])
+})
+
 test('claim can distribute a new version and non-reading input without a lease schema change', async t => {
   const db = await database()
   t.after(() => db.pg.close())
@@ -294,14 +329,14 @@ test('invalidating the initial annotation requeues it before its pending verific
   assert.deepEqual(items.rows, [{ round: 0 }])
   await submit(db, replacement, batch, randomUUID(), [{ sample_id: sampleId, result }])
 
-  const verifier = await participant(db, 'jules', 2)
-  const verification = await claim(db, verifier)
-  assert.equal(verification.items[0].sample_id, sampleId)
+  const verifier = await participant(db, 'jules', 20)
+  const verification = await claim(db, verifier, 20)
+  assert.ok(verification.items.some(item => item.sample_id === sampleId))
   const round = await pg.query<{ round: number }>(`
     select work.round from corpus.lease_items item
     join corpus.work_items work on work.id = item.work_item_id
-    where item.lease_id = $1
-  `, [verification.lease_id])
+    where item.lease_id = $1 and item.sample_id = $2
+  `, [verification.lease_id, sampleId])
   assert.deepEqual(round.rows, [{ round: 1 }])
 })
 
@@ -425,7 +460,8 @@ test('pending publication requires consent and tracks status through adoption', 
   const db = await database()
   t.after(() => db.pg.close())
   const { pg, rpc, dataset } = db
-  await rpc('import', dataset, await fixtureRows())
+  const [target, next] = await fixtureRows()
+  await rpc('import', dataset, [target])
   await rpc('dataset_policy', dataset, { ...approved, allow_raw_export: false })
   const author = await participant(db, 'mako', 3)
   const reviewer = await participant(db, 'nori', 3)
@@ -457,6 +493,9 @@ test('pending publication requires consent and tracks status through adoption', 
   await rpc('dataset_policy', dataset, { ...approved, allow_raw_export: false })
   assert.equal((await diff()).items[0].text, undefined)
 
+  await rpc('dataset_policy', dataset, { ...approved, paused: true, allow_raw_export: false })
+  await rpc('import', dataset, [next])
+  await rpc('dataset_policy', dataset, { ...approved, allow_raw_export: false })
   const unconsented = await claim(db, oldTerms)
   await submit(db, oldTerms, unconsented, randomUUID(), resultsFor(unconsented, correction))
   assert.deepEqual((await diff()).pending_items, [])
