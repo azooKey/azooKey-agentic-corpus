@@ -20,7 +20,7 @@ const correctionOffset = ref(0)
 const correctionState = ref<'loading' | 'ready' | 'signed_out' | 'not_invited' | 'error'>('loading')
 const selectedBucket = ref<string>()
 let refreshTimer: number | undefined
-let publicRevision = 0
+let publicRefresh: Promise<void> | undefined
 let personalRevision = 0
 const stats = ref<PublicStats | null>(null)
 const me = ref<PersonalStats | null>(null)
@@ -45,7 +45,7 @@ const number = (count: number) => formatter.format(count)
 const date = (value: string) => new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
 const bucketTime = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 const hour = (value: string) => bucketTime.format(new Date(value))
-const activity = computed(() => stats.value?.activity ?? [])
+const activity = computed(() => stats.value?.stale ? [] : stats.value?.activity ?? [])
 const chartMaximum = computed(() => Math.max(1, ...activity.value.map(item => item.submitted)))
 const currentBucket = computed(() => activity.value.find(item => item.starts_at === selectedBucket.value)
   ?? activity.value.findLast(item => item.submitted > 0) ?? activity.value.at(-1))
@@ -63,12 +63,12 @@ class RequestError extends Error {
   constructor(readonly status: number, readonly code: string, readonly retryAt?: string) { super(code) }
 }
 
-async function api<T>(path: string, body?: object): Promise<T> {
+async function api<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, body ? {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-  } : undefined)
+  } : { signal })
   if (!response.ok) {
     const error = await response.json().catch(() => ({}))
     const retryAt = error.error?.detail?.retry_at
@@ -117,17 +117,22 @@ async function loadCorrections(offset = 0) {
   }
 }
 
-async function refreshPublic() {
-  const revision = ++publicRevision
+async function loadPublicStats() {
+  const controller = new AbortController()
+  const deadline = window.setTimeout(() => controller.abort(), 7_000)
   try {
-    const updated = await api<PublicStats>('/api/v1/stats/public')
-    if (revision === publicRevision) {
-      stats.value = updated
-      publicFailed.value = false
-    }
+    stats.value = await api<PublicStats>('/api/v1/stats/public', undefined, controller.signal)
+    publicFailed.value = false
   } catch {
-    if (revision === publicRevision) publicFailed.value = true
+    publicFailed.value = true
+  } finally {
+    window.clearTimeout(deadline)
   }
+}
+
+function refreshPublic() {
+  publicRefresh ??= loadPublicStats().finally(() => { publicRefresh = undefined })
+  return publicRefresh
 }
 
 async function refreshParticipation() {
@@ -252,14 +257,20 @@ onMounted(() => {
     return
   }
   void refresh()
-  refreshTimer = window.setInterval(() => {
-    if (document.visibilityState !== 'visible') return
-    void refreshPublic()
-    if (me.value?.tokens.length && !busy.value) void refreshMe().catch(() => {})
-  }, 30_000)
+  refreshTimer = window.setInterval(refreshWhenVisible, 30_000)
+  document.addEventListener('visibilitychange', refreshWhenVisible)
 })
 
-onUnmounted(() => window.clearInterval(refreshTimer))
+function refreshWhenVisible() {
+  if (document.visibilityState !== 'visible') return
+  void refreshPublic()
+  if (me.value?.tokens.length && !busy.value) void refreshMe().catch(() => {})
+}
+
+onUnmounted(() => {
+  window.clearInterval(refreshTimer)
+  document.removeEventListener('visibilitychange', refreshWhenVisible)
+})
 </script>
 
 <template>
@@ -386,9 +397,10 @@ onUnmounted(() => window.clearInterval(refreshTimer))
       <div class="shell">
         <header class="section-heading">
           <h2>プロジェクトの進捗</h2>
-          <p v-if="stats" class="live-status" :class="{ 'is-active': stats.active_agents > 0 }">作業中のエージェント {{ number(stats.active_agents) }}</p>
+          <p v-if="stats && !stats.stale" class="live-status" :class="{ 'is-active': stats.active_agents > 0 }">作業中のエージェント {{ number(stats.active_agents) }}</p>
         </header>
         <p v-if="publicFailed" class="note" role="status">集計を取得できませんでした。<button type="button" class="link-button" @click="refreshPublic">再読み込み</button></p>
+        <p v-else-if="stats?.stale" class="note" role="status">集計の更新が遅れているため、前回の集計を表示しています。</p>
         <div class="progress-grid">
           <div class="progress-overview">
             <dl class="metrics">
@@ -413,7 +425,7 @@ onUnmounted(() => window.clearInterval(refreshTimer))
           <figure class="activity">
             <figcaption>
               <div><h3>最近の提出</h3><p class="note">過去24時間 · 2時間ごとの集計</p></div>
-              <p v-if="stats" class="activity-total">{{ number(stats.submitted_last_24h) }}<span>件</span></p>
+              <p v-if="stats && !stats.stale" class="activity-total">{{ number(stats.submitted_last_24h) }}<span>件</span></p>
             </figcaption>
             <div v-if="activity.length" class="activity-bars" aria-label="2時間ごとの提出数">
               <button v-for="bucket in activity" :key="bucket.starts_at" type="button" class="activity-bar"
@@ -427,6 +439,7 @@ onUnmounted(() => window.clearInterval(refreshTimer))
             </div>
             <div v-if="activity.length" class="activity-axis" aria-hidden="true"><span>24時間前</span><span>現在</span></div>
             <p v-if="currentBucket" class="activity-detail">{{ hour(currentBucket.starts_at) }}〜の提出 {{ number(currentBucket.submitted) }}件</p>
+            <p v-else-if="stats?.stale" class="activity-detail note">活動データの更新を待っています。</p>
             <p v-else class="activity-detail note">{{ publicFailed ? '活動データを取得できませんでした。' : '活動データを読み込み中…' }}</p>
           </figure>
         </div>
@@ -586,7 +599,8 @@ onUnmounted(() => window.clearInterval(refreshTimer))
     <section class="section shell contributors">
       <h2>貢献者</h2>
       <p class="note">提出した参加者のうち、掲載を選んだ人を表示します。「修正なし」と「修正提案」は提出時に反映されます。</p>
-      <div v-if="stats?.leaderboard.length" class="table-wrap">
+      <p v-if="stats?.stale" class="note">貢献者一覧の更新を待っています。</p>
+      <div v-else-if="stats?.leaderboard.length" class="table-wrap">
         <table>
           <thead>
             <tr>

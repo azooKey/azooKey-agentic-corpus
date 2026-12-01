@@ -120,28 +120,52 @@ async function portalRoute(request: Request, env: Env, headers: Headers, path: s
 type WorkerContext = { waitUntil(task: Promise<unknown>): void }
 type StatsSnapshot = { stats: PublicStats; expires_at: string }
 
+const staleStatsCacheSeconds = 15
+
+function statsAge(snapshot: StatsSnapshot) {
+  return Date.parse(snapshot.expires_at) - Date.now()
+}
+
 function statsCacheControl(snapshot: StatsSnapshot) {
-  const seconds = Math.max(0, Math.floor((Date.parse(snapshot.expires_at) - Date.now()) / 1000))
-  return `public, max-age=${seconds}`
+  return `public, max-age=${Math.max(0, Math.floor(statsAge(snapshot) / 1000))}`
 }
 
 async function publicStats(request: Request, env: Env, datasetsOnly: boolean, ctx?: WorkerContext) {
   const cache = (globalThis.caches as CacheStorage & { default?: Cache } | undefined)?.default
   const cacheKey = new Request(new URL('/api/_cache/public-stats-v1', request.url))
-  let snapshot: StatsSnapshot | undefined = await cache?.match(cacheKey)
+  const cached: StatsSnapshot | undefined = await cache?.match(cacheKey)
     .then(response => response?.json()).catch(() => undefined)
-  if (!snapshot || Date.parse(snapshot.expires_at) <= Date.now()) {
-    snapshot = await rpcClient(env)<StatsSnapshot>('stats_public_cached')
-    if (cache && ctx) {
-      ctx.waitUntil(cache.put(cacheKey, json(snapshot, 200, statsCacheControl(snapshot))).catch(() => {}))
+  let snapshot = cached
+  if (!snapshot) {
+    const rpc = rpcClient(env)
+    const stored = await rpc<StatsSnapshot | null>('stats_public_snapshot', undefined, AbortSignal.timeout(3_000))
+    snapshot = stored ?? await rpc<StatsSnapshot | null>('stats_public_cached', undefined, AbortSignal.timeout(3_000)) ?? undefined
+    if (!snapshot) throw new ApiError('DATABASE_UNAVAILABLE', 503, true)
+
+    const latest = snapshot
+    const store = (value: StatsSnapshot, cacheControl: string) =>
+      cache?.put(cacheKey, json(value, 200, cacheControl)).catch(() => {})
+    if (ctx) {
+      ctx.waitUntil((async () => {
+        if (statsAge(latest) > 0) {
+          await store(latest, statsCacheControl(latest))
+          return
+        }
+        await store(latest, `public, max-age=${staleStatsCacheSeconds}`)
+        const refreshed = await rpc<StatsSnapshot | null>('stats_public_cached', undefined, AbortSignal.timeout(10_000))
+        if (refreshed && statsAge(refreshed) > 0) await store(refreshed, statsCacheControl(refreshed))
+      })().catch(() => {}))
     }
   }
-  const { stats } = snapshot
+  const stale = statsAge(snapshot) <= 0
+  const stats = stale ? { ...snapshot.stats, stale: true, leaderboard: [] } : snapshot.stats
   if (env.PUBLIC_DIFF_DATASET && env.PUBLIC_DIFF_REPO && /^[\w.-]+\/[\w.-]+$/.test(env.PUBLIC_DIFF_REPO)) {
     const dataset = stats.datasets.find(item => `${item.slug}/${item.revision}` === env.PUBLIC_DIFF_DATASET)
     if (dataset) dataset.corrections_url = `https://huggingface.co/datasets/${env.PUBLIC_DIFF_REPO}`
   }
-  return json(datasetsOnly ? stats.datasets : stats, 200, statsCacheControl(snapshot))
+  const response = json(datasetsOnly ? stats.datasets : stats, 200, statsCacheControl(snapshot))
+  if (stale) response.headers.set('X-Corpus-Stats-Stale', '1')
+  return response
 }
 
 async function route(request: Request, env: Env, headers: Headers, ctx?: WorkerContext) {

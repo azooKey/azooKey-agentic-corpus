@@ -197,7 +197,7 @@ test('both public stats endpoints share a canonical edge snapshot and its expira
   t.after(() => Reflect.deleteProperty(globalThis, 'caches'))
   let rpcCalls = 0
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
-    assert.match(String(input), /\/rpc\/corpus_stats_public_cached$/)
+    assert.match(String(input), /\/rpc\/corpus_stats_public_snapshot$/)
     rpcCalls++
     return Response.json({ stats, expires_at: expiry })
   })
@@ -213,6 +213,46 @@ test('both public stats endpoints share a canonical edge snapshot and its expira
   assert.equal(rpcCalls, 1)
 })
 
+
+test('expired stats are returned immediately while a fresh snapshot is computed', async t => {
+  const origin = 'https://corpus.example.test'
+  const stats = { total: 4, datasets: [{ slug: 'test' }], leaderboard: [{ display_name: 'previously visible' }] }
+  const expiry = new Date(Date.now() + 40_000).toISOString()
+  const expired = new Date(Date.now() - 10_000).toISOString()
+  let entry: Response | undefined
+  Object.defineProperty(globalThis, 'caches', { configurable: true, value: { default: {
+    match: async () => entry?.clone(),
+    put: async (_key: Request, value: Response) => { entry = value.clone() },
+  } } })
+  t.after(() => Reflect.deleteProperty(globalThis, 'caches'))
+  let completeRefresh!: (response: Response) => void
+  const refresh = new Promise<Response>(resolve => { completeRefresh = resolve })
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    if (String(input).endsWith('/rpc/corpus_stats_public_snapshot')) {
+      return Response.json({ stats, expires_at: expired })
+    }
+    assert.match(String(input), /\/rpc\/corpus_stats_public_cached$/)
+    return refresh
+  })
+  const configured = { ...env, SUPABASE_URL: 'https://db.example.test', SUPABASE_SECRET_KEY: 'test-secret' }
+  const tasks: Promise<unknown>[] = []
+  const ctx = { waitUntil: (task: Promise<unknown>) => tasks.push(task) }
+  const request = () => new Request(origin + '/api/v1/stats/public')
+
+  const previous = await worker.fetch(request(), configured, ctx)
+  assert.equal(previous.headers.get('X-Corpus-Stats-Stale'), '1')
+  assert.equal(previous.headers.get('Cache-Control'), 'public, max-age=0')
+  assert.deepEqual(await previous.json(), { ...stats, stale: true, leaderboard: [] })
+  assert.equal(tasks.length, 1)
+  assert.equal((await worker.fetch(request(), configured, ctx)).headers.get('X-Corpus-Stats-Stale'), '1')
+  assert.equal(tasks.length, 1)
+
+  completeRefresh(Response.json({ stats, expires_at: expiry }))
+  await Promise.all(tasks)
+  const updated = await worker.fetch(request(), configured, ctx)
+  assert.equal(updated.headers.get('X-Corpus-Stats-Stale'), null)
+  assert.deepEqual(await updated.json(), stats)
+})
 
 test('token issuance accepts presets and custom counts through 100,000', () => {
   const input = { accept_terms: true, terms_version: 'test' }

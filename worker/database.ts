@@ -58,8 +58,10 @@ export function rpcClient(env: Env) {
   const client = createClient(env.SUPABASE_URL, env.SUPABASE_SECRET_KEY, {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   })
-  return async <T = unknown>(name: string, parameters?: Record<string, unknown>): Promise<T> => {
-    const { data, error } = await client.rpc(`corpus_${name}`, parameters)
+  return async <T = unknown>(name: string, parameters?: Record<string, unknown>, signal?: AbortSignal): Promise<T> => {
+    const request = client.rpc(`corpus_${name}`, parameters)
+    if (signal) request.abortSignal(signal)
+    const { data, error } = await request
     if (error) throw databaseError(error)
     return data as T
   }

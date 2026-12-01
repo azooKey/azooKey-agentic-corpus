@@ -54,6 +54,7 @@ export interface PersonalStats {
 }
 
 export interface PublicStats {
+  stale?: boolean
   total: number
   checked: number
   verified: number
