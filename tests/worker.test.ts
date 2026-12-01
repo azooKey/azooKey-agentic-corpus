@@ -242,7 +242,7 @@ test('expired stats are returned immediately while a fresh snapshot is computed'
   const previous = await worker.fetch(request(), configured, ctx)
   assert.equal(previous.headers.get('X-Corpus-Stats-Stale'), '1')
   assert.equal(previous.headers.get('Cache-Control'), 'public, max-age=0')
-  assert.deepEqual(await previous.json(), { ...stats, stale: true, leaderboard: [] })
+  assert.deepEqual(await previous.json(), { ...stats, stale: true, leaderboard: [], active_agents: 0 })
   assert.equal(tasks.length, 1)
   assert.equal((await worker.fetch(request(), configured, ctx)).headers.get('X-Corpus-Stats-Stale'), '1')
   assert.equal(tasks.length, 1)
@@ -255,7 +255,9 @@ test('expired stats are returned immediately while a fresh snapshot is computed'
 })
 
 test('a cold edge can show the saved public aggregates when the database is unavailable', async t => {
-  const stats = { total: 4, datasets: [{ slug: 'test' }], leaderboard: [] }
+  const stats = { total: 4, datasets: [{ slug: 'test' }], leaderboard: [{ display_name: 'contributor' }], active_agents: 1,
+    submitted_last_24h: 2, activity_as_of: '2026-11-30T13:00:00Z',
+    activity: [{ starts_at: '2026-11-30T12:00:00Z', submitted: 2 }] }
   const snapshot = { stats, expires_at: new Date(Date.now() - 120_000).toISOString() }
   t.mock.method(console, 'error', () => {})
   t.mock.method(globalThis, 'fetch', async () => Response.json({ code: 'PGRST000', message: 'unavailable' }, { status: 502 }))
@@ -272,7 +274,7 @@ test('a cold edge can show the saved public aggregates when the database is unav
   const result = await worker.fetch(new Request('https://corpus.example.test/api/v1/stats/public'), configured)
   assert.equal(result.status, 200)
   assert.equal(result.headers.get('X-Corpus-Stats-Stale'), '1')
-  assert.deepEqual(await result.json(), { ...stats, stale: true })
+  assert.deepEqual(await result.json(), { ...stats, stale: true, leaderboard: [], active_agents: 0 })
 })
 
 test('token issuance accepts presets and custom counts through 100,000', () => {
@@ -304,5 +306,5 @@ test('scheduled public statistics refresh keeps draining a backlog and saves onl
   })
   assert.equal(calls, 2)
   assert.equal(saved.length, 1)
-  assert.deepEqual(JSON.parse(saved[0]).stats, { ...stats, active_agents: 0, submitted_last_24h: 0, activity: [], leaderboard: [] })
+  assert.deepEqual(JSON.parse(saved[0]).stats, { ...stats, active_agents: 0, leaderboard: [] })
 })

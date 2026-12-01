@@ -138,7 +138,7 @@ async function saveStatsFallback(env: Env, snapshot: StatsSnapshot) {
 
   const previous = await storage.get(statsFallbackKey, 'json') as StatsSnapshot | null
   if (previous && Date.parse(snapshot.expires_at) - Date.parse(previous.expires_at) < statsFallbackInterval) return
-  const stats = { ...snapshot.stats, leaderboard: [], activity: [], active_agents: 0, submitted_last_24h: 0 }
+  const stats = { ...snapshot.stats, leaderboard: [], active_agents: 0 }
   await storage.put(statsFallbackKey, JSON.stringify({ stats, expires_at: snapshot.expires_at }))
 }
 
@@ -182,7 +182,7 @@ async function publicStats(request: Request, env: Env, datasetsOnly: boolean, ct
     }
   }
   const stale = statsAge(snapshot) <= 0
-  const stats = stale ? { ...snapshot.stats, stale: true, leaderboard: [] } : snapshot.stats
+  const stats = stale ? { ...snapshot.stats, stale: true, leaderboard: [], active_agents: 0 } : snapshot.stats
   if (env.PUBLIC_DIFF_DATASET && env.PUBLIC_DIFF_REPO && /^[\w.-]+\/[\w.-]+$/.test(env.PUBLIC_DIFF_REPO)) {
     const dataset = stats.datasets.find(item => `${item.slug}/${item.revision}` === env.PUBLIC_DIFF_DATASET)
     if (dataset) dataset.corrections_url = `https://huggingface.co/datasets/${env.PUBLIC_DIFF_REPO}`

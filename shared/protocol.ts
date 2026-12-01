@@ -61,6 +61,7 @@ export interface PublicStats {
   corrections: number
   active_agents: number
   submitted_last_24h: number
+  activity_as_of?: string
   activity: { starts_at: string; submitted: number }[]
   datasets: {
     slug: string

@@ -45,10 +45,10 @@ const number = (count: number) => formatter.format(count)
 const date = (value: string) => new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
 const bucketTime = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 const hour = (value: string) => bucketTime.format(new Date(value))
-const activity = computed(() => stats.value?.stale ? [] : stats.value?.activity ?? [])
+const activity = computed(() => stats.value?.activity ?? [])
 const chartMaximum = computed(() => Math.max(1, ...activity.value.map(item => item.submitted)))
 const currentBucket = computed(() => activity.value.find(item => item.starts_at === selectedBucket.value)
-  ?? activity.value.findLast(item => item.submitted > 0) ?? activity.value.at(-1))
+  ?? activity.value.filter(item => item.submitted > 0).at(-1) ?? activity.value.at(-1))
 const checked = computed(() => stats.value?.checked ?? 0)
 const verified = computed(() => stats.value?.verified ?? 0)
 const chartTotal = computed(() => Math.max(stats.value?.total ?? 0, 1))
@@ -425,7 +425,7 @@ onUnmounted(() => {
           <figure class="activity">
             <figcaption>
               <div><h3>最近の提出</h3><p class="note">過去24時間 · 2時間ごとの集計</p></div>
-              <p v-if="stats && !stats.stale" class="activity-total">{{ number(stats.submitted_last_24h) }}<span>件</span></p>
+              <p v-if="stats && activity.length" class="activity-total">{{ number(stats.submitted_last_24h) }}<span>件</span></p>
             </figcaption>
             <div v-if="activity.length" class="activity-bars" aria-label="2時間ごとの提出数">
               <button v-for="bucket in activity" :key="bucket.starts_at" type="button" class="activity-bar"
@@ -437,7 +437,8 @@ onUnmounted(() => {
                   :style="{ height: (100 * bucket.submitted / chartMaximum) + '%' }"></span>
               </button>
             </div>
-            <div v-if="activity.length" class="activity-axis" aria-hidden="true"><span>24時間前</span><span>現在</span></div>
+            <div v-if="activity.length" class="activity-axis" aria-hidden="true"><span>24時間前</span><span>{{ stats?.stale ? '前回集計時点' : '現在' }}</span></div>
+            <p v-if="stats?.stale && stats.activity_as_of && activity.length" class="note">前回の集計 {{ date(stats.activity_as_of) }}</p>
             <p v-if="currentBucket" class="activity-detail">{{ hour(currentBucket.starts_at) }}〜の提出 {{ number(currentBucket.submitted) }}件</p>
             <p v-else-if="stats?.stale" class="activity-detail note">活動データの更新を待っています。</p>
             <p v-else class="activity-detail note">{{ publicFailed ? '活動データを取得できませんでした。' : '活動データを読み込み中…' }}</p>
