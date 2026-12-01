@@ -236,7 +236,7 @@ export default {
     const rpc = rpcClient(env)
     const started = Date.now()
     for (let batch = 0; batch < 4 && Date.now() - started < 20_000; batch++) {
-      const snapshot = await rpc<StatsSnapshot | null>('stats_public_cached', undefined, { signal: AbortSignal.timeout(8_000) })
+      const snapshot = await rpc<StatsSnapshot | null>('stats_public_cached', undefined, { signal: AbortSignal.timeout(25_000) })
       if (snapshot && statsAge(snapshot) > 0) {
         await saveStatsFallback(env, snapshot)
         return
