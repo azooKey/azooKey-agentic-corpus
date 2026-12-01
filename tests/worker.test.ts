@@ -196,8 +196,9 @@ test('both public stats endpoints share a canonical edge snapshot and its expira
   } } })
   t.after(() => Reflect.deleteProperty(globalThis, 'caches'))
   let rpcCalls = 0
-  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
-    assert.match(String(input), /\/rpc\/corpus_stats_public_snapshot$/)
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init: RequestInit) => {
+    assert.match(String(input), /\/rpc\/corpus_stats_public_cached$/)
+    assert.equal(init.method, 'GET')
     rpcCalls++
     return Response.json({ stats, expires_at: expiry })
   })
@@ -227,11 +228,10 @@ test('expired stats are returned immediately while a fresh snapshot is computed'
   t.after(() => Reflect.deleteProperty(globalThis, 'caches'))
   let completeRefresh!: (response: Response) => void
   const refresh = new Promise<Response>(resolve => { completeRefresh = resolve })
-  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
-    if (String(input).endsWith('/rpc/corpus_stats_public_snapshot')) {
-      return Response.json({ stats, expires_at: expired })
-    }
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init: RequestInit) => {
     assert.match(String(input), /\/rpc\/corpus_stats_public_cached$/)
+    if (init.method === 'GET') return Response.json({ stats, expires_at: expired })
+    assert.equal(init.method, 'POST')
     return refresh
   })
   const configured = { ...env, SUPABASE_URL: 'https://db.example.test', SUPABASE_SECRET_KEY: 'test-secret' }

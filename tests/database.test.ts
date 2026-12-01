@@ -443,9 +443,10 @@ test('the public stats snapshot is shared for 45 seconds and can only be loaded 
   type Snapshot = { stats: { total: number }; expires_at: string }
   await pg.exec('set role anon')
   await assert.rejects(rpc('stats_public_cached'), /permission denied/)
-  await assert.rejects(rpc('stats_public_snapshot'), /permission denied/)
   await pg.exec('reset role; set role service_role')
-  assert.equal(await rpc('stats_public_snapshot'), null)
+  await pg.exec('begin read only')
+  assert.equal(await rpc('stats_public_cached'), null)
+  await pg.exec('commit')
   const initial = await rpc<Snapshot>('stats_public_cached')
   assert.equal(initial.stats.total, 0)
   assert.ok(Math.abs(Date.parse(initial.expires_at) - Date.now() - 45_000) < 1000)
@@ -455,11 +456,12 @@ test('the public stats snapshot is shared for 45 seconds and can only be loaded 
   assert.equal((await rpc<Snapshot['stats']>('stats_public')).total, 5)
   assert.deepEqual(await rpc('stats_public_cached'), initial)
   await pg.exec("update corpus.public_stats_cache set expires_at = now() - interval '1 second'")
-  const previous = await rpc<Snapshot>('stats_public_snapshot')
+  await pg.exec('begin read only')
+  const previous = await rpc<Snapshot>('stats_public_cached')
   assert.equal(previous.stats.total, 0)
   assert.ok(Date.parse(previous.expires_at) < Date.now())
+  await pg.exec('commit')
   assert.equal((await rpc<Snapshot>('stats_public_cached')).stats.total, 5)
-  assert.equal((await rpc<Snapshot>('stats_public_snapshot')).stats.total, 5)
 })
 
 test('pending publication requires consent and tracks status through adoption', async t => {
