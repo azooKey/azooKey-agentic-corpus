@@ -232,6 +232,18 @@ async function route(request: Request, env: Env, headers: Headers, ctx?: WorkerC
 }
 
 export default {
+  async scheduled(_controller: unknown, env: Env) {
+    const rpc = rpcClient(env)
+    const started = Date.now()
+    for (let batch = 0; batch < 4 && Date.now() - started < 20_000; batch++) {
+      const snapshot = await rpc<StatsSnapshot | null>('stats_public_cached', undefined, { signal: AbortSignal.timeout(8_000) })
+      if (snapshot && statsAge(snapshot) > 0) {
+        await saveStatsFallback(env, snapshot)
+        return
+      }
+    }
+  },
+
   async fetch(request: Request, env: Env, ctx?: WorkerContext): Promise<Response> {
     const url = new URL(request.url)
     const secure = url.protocol === 'https:'

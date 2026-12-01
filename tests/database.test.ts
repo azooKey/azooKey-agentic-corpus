@@ -723,3 +723,53 @@ test('dual capability interleaves review and ordinary batches; accepting the ori
   assert.deepEqual({ state: resolution.state, result: resolution.result }, { state: 'verified', result: noChange })
   assert.deepEqual((await rpc<{ items: unknown[] }>('public_diff', 'synthetic-dialogue', 'local-v1')).items, [])
 })
+
+test('public stats backfill is resumable and applies new submissions and invalidations exactly once', async t => {
+  const migration = '20261201000300_incremental_public_stats.sql'
+  const db = await database(migration)
+  t.after(() => db.pg.close())
+  const { pg, rpc, dataset } = db
+  const [entry] = await fixtureRows()
+  await rpc('import', dataset, [{ ...entry, pool: 'random' }])
+  await rpc('dataset_policy', dataset, approved)
+  const first = await participant(db, 'alice', 3)
+  const second = await participant(db, 'bob', 3)
+  await rpc('update_profile', first.id, true)
+  await rpc('update_profile', second.id, true)
+  const initial = await claim(db, first)
+  await submit(db, first, initial, randomUUID(), resultsFor(initial, correctionA))
+  const previous = await rpc('stats_public_cached')
+  await pg.exec(await readFile(`supabase/migrations/${migration}`, 'utf8'))
+  const refresh = async () => (await pg.query<{ status: string }>(
+    "select corpus.refresh_public_stats_projection(1, 1)->>'status' as status")).rows[0].status
+  assert.equal(await refresh(), 'catching_up')
+  await pg.exec('begin read only')
+  assert.deepEqual(await rpc('stats_public_cached'), previous)
+  await pg.exec('commit')
+
+  const followup = await claim(db, second)
+  assert.equal(followup.items[0].sample_id, initial.items[0].sample_id)
+  await submit(db, second, followup, randomUUID(), resultsFor(followup, correctionA))
+  const stats = async () => (await rpc<{ stats: unknown }>('stats_public_cached')).stats
+
+  async function drain() {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      if (await refresh() === 'ready') return
+    }
+    assert.fail('the bounded backfill did not finish')
+  }
+
+  await drain()
+  assert.deepEqual(await stats(), await rpc('stats_public'))
+  const ready = await stats()
+  assert.equal(await refresh(), 'ready')
+  assert.deepEqual(await stats(), ready)
+
+  await pg.exec("begin; update corpus.annotations set created_at = now() - interval '24 hours' + interval '1 second'")
+  await drain()
+  assert.deepEqual(await stats(), await rpc('stats_public'))
+  await pg.exec('commit')
+  await rpc('disable_contributor', first.id, 'test invalidation')
+  await drain()
+  assert.deepEqual(await stats(), await rpc('stats_public'))
+})
