@@ -185,8 +185,12 @@ async function publicStats(request: Request, env: Env, datasetsOnly: boolean, ct
   const stale = statsAge(snapshot) <= 0
   const stats = stale ? { ...snapshot.stats, stale: true, leaderboard: [], active_agents: 0 } : snapshot.stats
   if (env.PUBLIC_DIFF_DATASET && env.PUBLIC_DIFF_REPO && /^[\w.-]+\/[\w.-]+$/.test(env.PUBLIC_DIFF_REPO)) {
-    const dataset = stats.datasets.find(item => `${item.slug}/${item.revision}` === env.PUBLIC_DIFF_DATASET)
-    if (dataset) dataset.corrections_url = `https://huggingface.co/datasets/${env.PUBLIC_DIFF_REPO}`
+    const publishedDatasets = new Set(env.PUBLIC_DIFF_DATASET.split(',').map(entry => entry.trim()))
+    for (const dataset of stats.datasets) {
+      if (publishedDatasets.has(`${dataset.slug}/${dataset.revision}`)) {
+        dataset.corrections_url = `https://huggingface.co/datasets/${env.PUBLIC_DIFF_REPO}`
+      }
+    }
   }
   const response = json(datasetsOnly ? stats.datasets : stats, 200, statsCacheControl(snapshot))
   if (stale) response.headers.set('X-Corpus-Stats-Stale', '1')

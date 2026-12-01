@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 10
     env:
       HF_DATASET: Miwa-Keita/azooKey-agentic-corpus
-      CORRECTIONS_API: https://corpus.azookey.com/api/v1/datasets/jawiki/local-2025-02-04-v1/corrections
+      CORPUS_ORIGIN: https://corpus.azookey.com
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,9 +27,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
-      - name: Check the latest correction snapshot
+      - name: Check the latest correction snapshots
         id: diff
-        run: node scripts/prepare-public-diff.mjs "$CORRECTIONS_API" "$HF_DATASET" "$RUNNER_TEMP/corpus-diff"
+        run: node scripts/prepare-public-diff.mjs "$CORPUS_ORIGIN" "$HF_DATASET" "$RUNNER_TEMP/corpus-diff"
       - name: Install the Hugging Face CLI
         if: steps.diff.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
         run: pipx install 'huggingface_hub==1.19.0'

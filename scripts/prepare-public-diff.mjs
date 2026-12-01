@@ -2,19 +2,17 @@ import { createHash } from 'node:crypto'
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-const [sourceUrl, repo, output] = process.argv.slice(2)
-if (!sourceUrl || !repo || !output) {
-  throw new Error('Usage: node scripts/prepare-public-diff.mjs <corrections-api> <owner/dataset> <output-directory>')
+const [origin, repo, output] = process.argv.slice(2)
+if (!origin || !repo || !output) {
+  throw new Error('Usage: node scripts/prepare-public-diff.mjs <corpus-origin> <owner/dataset> <output-directory>')
 }
 
-const source = await fetch(sourceUrl, { signal: AbortSignal.timeout(30_000) })
-if (!source.ok) throw new Error(`Reading the correction snapshot failed (HTTP ${source.status})`)
-const { items, pending_items, dataset, name, source_revision, source_url, license, attribution, format_version } = await source.json()
-const metadata = [dataset, name, source_revision, source_url, license, attribution]
-if (format_version !== 1 || !Array.isArray(items) || !Array.isArray(pending_items)
-  || metadata.some(value => typeof value !== 'string')) {
-  throw new Error('Unexpected correction snapshot format')
-}
+const sources = [
+  { dataset: 'jawiki', revision: 'local-2025-02-04-v1', directory: '' },
+  { dataset: 'real-persona-chat', revision: 'v1.0.0-28d0b6b-readings-v1', directory: 'real-persona-chat' },
+]
+const card = await readFile(new URL('../docs/huggingface-dataset-card.md', import.meta.url), 'utf8')
+const cardDigest = createHash('sha256').update(card).digest('hex')
 
 function encodeRows(rows, pending) {
   const jsonl = rows.map(({ source_sample_id, source_group_id, task_version, text, reading, quality_control_version, status }) => {
@@ -30,30 +28,53 @@ function encodeRows(rows, pending) {
   return { jsonl, digest: createHash('sha256').update(jsonl).digest('hex') }
 }
 
-const accepted = encodeRows(items, false)
-const pending = encodeRows(pending_items, true)
-const card = await readFile(new URL('../docs/huggingface-dataset-card.md', import.meta.url), 'utf8')
-const manifest = JSON.stringify({
-  dataset, name, source_revision, source_url, license, attribution, format_version: 3,
-  readme_sha256: createHash('sha256').update(card).digest('hex'),
-  rows: items.length, sha256: accepted.digest, pending_rows: pending_items.length, pending_sha256: pending.digest,
-}, null, 2) + '\n'
 
-const previous = await fetch(`https://huggingface.co/datasets/${repo}/resolve/main/manifest.json`, {
-  signal: AbortSignal.timeout(30_000), headers: { 'Cache-Control': 'no-cache' },
-})
-if (!previous.ok && previous.status !== 404) {
-  throw new Error(`Reading the published manifest failed (HTTP ${previous.status})`)
-}
-const changed = previous.ok ? await previous.text() !== manifest : items.length + pending_items.length > 0
-if (changed) {
-  await mkdir(output, { recursive: true })
-  await Promise.all([
-    writeFile(join(output, 'data.jsonl'), accepted.jsonl),
-    writeFile(join(output, 'pending.jsonl'), pending.jsonl),
-    writeFile(join(output, 'manifest.json'), manifest),
-    writeFile(join(output, 'README.md'), card),
+async function prepareSnapshot({ dataset, revision, directory }) {
+  const manifestPath = directory ? `${directory}/manifest.json` : 'manifest.json'
+  const sourceUrl = new URL(`/api/v1/datasets/${dataset}/${revision}/corrections`, origin)
+  const [source, previous] = await Promise.all([
+    fetch(sourceUrl, { signal: AbortSignal.timeout(30_000) }),
+    fetch(`https://huggingface.co/datasets/${repo}/resolve/main/${manifestPath}`, {
+      signal: AbortSignal.timeout(30_000), headers: { 'Cache-Control': 'no-cache' },
+    }),
   ])
+  if (!source.ok) throw new Error(`${dataset}: reading the correction snapshot failed (HTTP ${source.status})`)
+  if (!previous.ok && previous.status !== 404) {
+    throw new Error(`${dataset}: reading the published manifest failed (HTTP ${previous.status})`)
+  }
+
+  const snapshot = await source.json()
+  const { items, pending_items, name, source_url, license, attribution, format_version } = snapshot
+  if (format_version !== 1 || snapshot.dataset !== dataset || snapshot.source_revision !== revision
+    || !Array.isArray(items) || !Array.isArray(pending_items)
+    || [name, source_url, license, attribution].some(value => typeof value !== 'string')) {
+    throw new Error(`${dataset}: unexpected correction snapshot format`)
+  }
+
+  const accepted = encodeRows(items, false)
+  const pending = encodeRows(pending_items, true)
+  const manifest = JSON.stringify({
+    dataset, name, source_revision: revision, source_url, license, attribution, format_version: 3,
+    readme_sha256: cardDigest,
+    rows: items.length, sha256: accepted.digest, pending_rows: pending_items.length, pending_sha256: pending.digest,
+  }, null, 2) + '\n'
+  const changed = !previous.ok || await previous.text() !== manifest
+  console.log(`${dataset}: ${items.length} accepted corrections, ${pending_items.length} pending proposals; ${changed ? 'upload needed' : 'no upload needed'}.`)
+  return { directory, accepted, pending, manifest, changed }
 }
-console.log(`${items.length} accepted corrections, ${pending_items.length} pending proposals; ${changed ? 'upload needed' : 'no upload needed'}.`)
-if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `changed=${changed}\n`)
+
+// Validate every source before writing any files for the Hugging Face commit.
+const changedSnapshots = (await Promise.all(sources.map(prepareSnapshot))).filter(snapshot => snapshot.changed)
+if (changedSnapshots.length) {
+  await Promise.all(changedSnapshots.map(async ({ directory, accepted, pending, manifest }) => {
+    const destination = join(output, directory)
+    await mkdir(destination, { recursive: true })
+    await Promise.all([
+      writeFile(join(destination, 'data.jsonl'), accepted.jsonl),
+      writeFile(join(destination, 'pending.jsonl'), pending.jsonl),
+      writeFile(join(destination, 'manifest.json'), manifest),
+    ])
+  }))
+  await writeFile(join(output, 'README.md'), card)
+}
+if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `changed=${changedSnapshots.length > 0}\n`)

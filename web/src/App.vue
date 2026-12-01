@@ -352,7 +352,7 @@ onUnmounted(() => {
     </section>
     <section class="publication-section">
       <h2>Hugging Face での公開</h2>
-      <p>日本語 Wikipedia の読みの修正を公開しています。各行には、読みの対象となる文全体と記事の固定版リンクが入ります。公開対象の修正案は、検証待ち・レビュー中の状態を付けて <code>pending.jsonl</code> に掲載します。採用された修正は <code>data.jsonl</code> に移ります。</p>
+      <p>日本語 Wikipedia と RealPersonaChat v1.0.0 の読みの修正を公開しています。各行には、読みの対象となる文全体と、記事や対話ファイルの固定版リンクが入ります。公開対象の修正案は、検証待ち・レビュー中の状態を付けて <code>pending.jsonl</code> に掲載します。採用された修正は <code>data.jsonl</code> に移ります。</p>
       <div class="publication-links">
         <a class="text-link" href="https://huggingface.co/datasets/Miwa-Keita/azooKey-agentic-corpus" rel="noreferrer">Hugging Face で公開データセットを見る</a>
       </div>
