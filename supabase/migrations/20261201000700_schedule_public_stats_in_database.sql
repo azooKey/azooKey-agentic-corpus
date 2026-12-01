@@ -29,12 +29,19 @@ begin
 end;
 $$;
 
--- Refresh next to the projections so publishing does not depend on the Data API.
-create extension if not exists pg_cron with schema pg_catalog;
-grant usage on schema cron to postgres;
+-- Refresh next to the projections when the database supports pg_cron.
+do $$
+begin
+  if not exists (select 1 from pg_available_extensions where name = 'pg_cron') then
+    return;
+  end if;
 
-select cron.schedule(
-  'corpus-public-stats-refresh',
-  '30 seconds',
-  $job$set statement_timeout = '25s'; select corpus.refresh_public_stats_projection(1500, 1000);$job$
-);
+  create extension if not exists pg_cron with schema pg_catalog;
+  grant usage on schema cron to postgres;
+  perform cron.schedule(
+    'corpus-public-stats-refresh',
+    '30 seconds',
+    $job$set statement_timeout = '25s'; select corpus.refresh_public_stats_projection(1500, 1000);$job$
+  );
+end;
+$$;

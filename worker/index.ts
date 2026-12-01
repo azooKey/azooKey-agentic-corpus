@@ -122,7 +122,7 @@ type StatsSnapshot = { stats: PublicStats; expires_at: string }
 
 const staleStatsCacheSeconds = 15
 const statsFallbackKey = 'public-stats'
-const statsFallbackInterval = 15 * 60 * 1_000
+const statsFallbackInterval = 5 * 60 * 1_000
 
 function statsAge(snapshot: StatsSnapshot) {
   return Date.parse(snapshot.expires_at) - Date.now()
@@ -169,6 +169,7 @@ async function publicStats(request: Request, env: Env, datasetsOnly: boolean, ct
       ctx.waitUntil((async () => {
         if (statsAge(latest) > 0) {
           await store(latest, statsCacheControl(latest))
+          await saveStatsFallback(env, latest)
           return
         }
         await store(latest, `public, max-age=${staleStatsCacheSeconds}`)
