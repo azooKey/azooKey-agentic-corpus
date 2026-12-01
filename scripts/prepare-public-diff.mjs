@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
 
 const [origin, repo, output] = process.argv.slice(2)
 if (!origin || !repo || !output) {
@@ -29,14 +30,29 @@ function encodeRows(rows, pending) {
 }
 
 
+async function fetchForPublication(url, headers) {
+  const retryableStatuses = new Set([408, 429, 500, 502, 503, 504])
+  const retryDelays = [2_000, 5_000, 10_000]
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(30_000), headers })
+      if (!retryableStatuses.has(response.status) || attempt === retryDelays.length) return response
+      await response.body?.cancel()
+      console.warn(`HTTP ${response.status} while reading ${url}; retrying.`)
+    } catch (error) {
+      if (attempt === retryDelays.length) throw error
+      console.warn(`Failed to read ${url}; retrying.`)
+    }
+    await wait(retryDelays[attempt])
+  }
+}
+
 async function prepareSnapshot({ dataset, revision, directory }) {
   const manifestPath = directory ? `${directory}/manifest.json` : 'manifest.json'
   const sourceUrl = new URL(`/api/v1/datasets/${dataset}/${revision}/corrections`, origin)
   const [source, previous] = await Promise.all([
-    fetch(sourceUrl, { signal: AbortSignal.timeout(30_000) }),
-    fetch(`https://huggingface.co/datasets/${repo}/resolve/main/${manifestPath}`, {
-      signal: AbortSignal.timeout(30_000), headers: { 'Cache-Control': 'no-cache' },
-    }),
+    fetchForPublication(sourceUrl),
+    fetchForPublication(`https://huggingface.co/datasets/${repo}/resolve/main/${manifestPath}`, { 'Cache-Control': 'no-cache' }),
   ])
   if (!source.ok) throw new Error(`${dataset}: reading the correction snapshot failed (HTTP ${source.status})`)
   if (!previous.ok && previous.status !== 404) {
@@ -64,7 +80,11 @@ async function prepareSnapshot({ dataset, revision, directory }) {
 }
 
 // Validate every source before writing any files for the Hugging Face commit.
-const changedSnapshots = (await Promise.all(sources.map(prepareSnapshot))).filter(snapshot => snapshot.changed)
+const changedSnapshots = []
+for (const source of sources) {
+  const snapshot = await prepareSnapshot(source)
+  if (snapshot.changed) changedSnapshots.push(snapshot)
+}
 if (changedSnapshots.length) {
   await Promise.all(changedSnapshots.map(async ({ directory, accepted, pending, manifest }) => {
     const destination = join(output, directory)
