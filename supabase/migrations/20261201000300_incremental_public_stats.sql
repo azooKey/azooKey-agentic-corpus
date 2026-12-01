@@ -1,3 +1,5 @@
+begin;
+
 -- Public statistics are a projection. Writers only mark affected samples;
 -- one refresh transaction folds a bounded batch into compact counters.
 create table corpus.public_stats_sample_totals (
@@ -393,3 +395,5 @@ begin
   return jsonb_build_object('stats', snapshot.stats, 'expires_at', snapshot.expires_at);
 end;
 $$;
+
+commit;

@@ -280,3 +280,29 @@ test('token issuance accepts presets and custom counts through 100,000', () => {
   for (const quota of [1, 10, 200, 500, 2_000, 100_000]) assert.equal(issueRequest.parse({ ...input, quota }).quota, quota)
   for (const quota of [0, 1.5, 100_001]) assert.equal(issueRequest.safeParse({ ...input, quota }).success, false)
 })
+
+test('scheduled public statistics refresh keeps draining a backlog and saves only anonymous aggregates', async t => {
+  const stats = { total: 4, checked: 3, datasets: [], active_agents: 1, submitted_last_24h: 2,
+    activity: [{ starts_at: '2026-11-30T12:00:00Z', submitted: 2 }], leaderboard: [{ display_name: 'contributor' }] }
+  const saved: string[] = []
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init: RequestInit) => {
+    assert.match(String(input), /\/rpc\/corpus_stats_public_cached$/)
+    assert.equal(init.method, 'POST')
+    calls++
+    return Response.json({ stats, expires_at: new Date(Date.now() + (calls === 1 ? -1_000 : 40_000)).toISOString() })
+  })
+  await worker.scheduled(undefined, {
+    ...env, SUPABASE_URL: 'https://db.example.test', SUPABASE_SECRET_KEY: 'test-secret',
+    PUBLIC_STATS_FALLBACK: {
+      get: async () => null,
+      put: async (key, value) => {
+        assert.equal(key, 'public-stats')
+        saved.push(value)
+      },
+    },
+  })
+  assert.equal(calls, 2)
+  assert.equal(saved.length, 1)
+  assert.deepEqual(JSON.parse(saved[0]).stats, { ...stats, active_agents: 0, submitted_last_24h: 0, activity: [], leaderboard: [] })
+})
