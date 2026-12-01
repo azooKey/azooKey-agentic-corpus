@@ -13,6 +13,10 @@ export interface Env {
   PILOT_GITHUB_IDS?: string
   PUBLIC_DIFF_DATASET?: string
   PUBLIC_DIFF_REPO?: string
+  PUBLIC_STATS_FALLBACK?: {
+    get(key: string, type: 'json'): Promise<unknown>
+    put(key: string, value: string): Promise<void>
+  }
 }
 
 const errors: Record<string, number> = {

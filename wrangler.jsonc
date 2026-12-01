@@ -13,6 +13,7 @@
     "binding": "ASSETS",
     "run_worker_first": true
   },
+  "kv_namespaces": [{ "binding": "PUBLIC_STATS_FALLBACK", "id": "05a40089dfd14f95bd3d4807cf791d38" }],
   "ratelimits": [
     {
       "name": "API_RATE_LIMIT",

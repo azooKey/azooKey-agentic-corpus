@@ -254,6 +254,27 @@ test('expired stats are returned immediately while a fresh snapshot is computed'
   assert.deepEqual(await updated.json(), stats)
 })
 
+test('a cold edge can show the saved public aggregates when the database is unavailable', async t => {
+  const stats = { total: 4, datasets: [{ slug: 'test' }], leaderboard: [] }
+  const snapshot = { stats, expires_at: new Date(Date.now() - 120_000).toISOString() }
+  t.mock.method(console, 'error', () => {})
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ code: 'PGRST000', message: 'unavailable' }, { status: 502 }))
+  const configured = {
+    ...env, SUPABASE_URL: 'https://db.example.test', SUPABASE_SECRET_KEY: 'test-secret',
+    PUBLIC_STATS_FALLBACK: {
+      get: async (key: string) => {
+        assert.equal(key, 'public-stats')
+        return snapshot
+      },
+      put: async () => assert.fail('must not replace the saved snapshot when the database is unavailable'),
+    },
+  }
+  const result = await worker.fetch(new Request('https://corpus.example.test/api/v1/stats/public'), configured)
+  assert.equal(result.status, 200)
+  assert.equal(result.headers.get('X-Corpus-Stats-Stale'), '1')
+  assert.deepEqual(await result.json(), { ...stats, stale: true })
+})
+
 test('token issuance accepts presets and custom counts through 100,000', () => {
   const input = { accept_terms: true, terms_version: 'test' }
   for (const quota of [1, 10, 200, 500, 2_000, 100_000]) assert.equal(issueRequest.parse({ ...input, quota }).quota, quota)

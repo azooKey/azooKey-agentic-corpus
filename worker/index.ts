@@ -121,6 +121,8 @@ type WorkerContext = { waitUntil(task: Promise<unknown>): void }
 type StatsSnapshot = { stats: PublicStats; expires_at: string }
 
 const staleStatsCacheSeconds = 15
+const statsFallbackKey = 'public-stats'
+const statsFallbackInterval = 15 * 60 * 1_000
 
 function statsAge(snapshot: StatsSnapshot) {
   return Date.parse(snapshot.expires_at) - Date.now()
@@ -128,6 +130,16 @@ function statsAge(snapshot: StatsSnapshot) {
 
 function statsCacheControl(snapshot: StatsSnapshot) {
   return `public, max-age=${Math.max(0, Math.floor(statsAge(snapshot) / 1000))}`
+}
+
+async function saveStatsFallback(env: Env, snapshot: StatsSnapshot) {
+  const storage = env.PUBLIC_STATS_FALLBACK
+  if (!storage) return
+
+  const previous = await storage.get(statsFallbackKey, 'json') as StatsSnapshot | null
+  if (previous && Date.parse(snapshot.expires_at) - Date.parse(previous.expires_at) < statsFallbackInterval) return
+  const stats = { ...snapshot.stats, leaderboard: [], activity: [], active_agents: 0, submitted_last_24h: 0 }
+  await storage.put(statsFallbackKey, JSON.stringify({ stats, expires_at: snapshot.expires_at }))
 }
 
 async function publicStats(request: Request, env: Env, datasetsOnly: boolean, ctx?: WorkerContext) {
@@ -138,9 +150,17 @@ async function publicStats(request: Request, env: Env, datasetsOnly: boolean, ct
   let snapshot = cached
   if (!snapshot) {
     const rpc = rpcClient(env)
-    const stored = await rpc<StatsSnapshot | null>('stats_public_snapshot', undefined, AbortSignal.timeout(3_000))
-    snapshot = stored ?? await rpc<StatsSnapshot | null>('stats_public_cached', undefined, AbortSignal.timeout(3_000)) ?? undefined
-    if (!snapshot) throw new ApiError('DATABASE_UNAVAILABLE', 503, true)
+    let fromFallback = false
+    try {
+      const stored = await rpc<StatsSnapshot | null>('stats_public_snapshot', undefined, AbortSignal.timeout(3_000))
+      snapshot = stored ?? await rpc<StatsSnapshot | null>('stats_public_cached', undefined, AbortSignal.timeout(3_000)) ?? undefined
+      if (!snapshot) throw new ApiError('DATABASE_UNAVAILABLE', 503, true)
+    } catch (error) {
+      const previous = await env.PUBLIC_STATS_FALLBACK?.get(statsFallbackKey, 'json').catch(() => null) as StatsSnapshot | null
+      if (!previous) throw error
+      snapshot = { stats: previous.stats, expires_at: new Date().toISOString() }
+      fromFallback = true
+    }
 
     const latest = snapshot
     const store = (value: StatsSnapshot, cacheControl: string) =>
@@ -152,8 +172,12 @@ async function publicStats(request: Request, env: Env, datasetsOnly: boolean, ct
           return
         }
         await store(latest, `public, max-age=${staleStatsCacheSeconds}`)
+        if (fromFallback) return
         const refreshed = await rpc<StatsSnapshot | null>('stats_public_cached', undefined, AbortSignal.timeout(10_000))
-        if (refreshed && statsAge(refreshed) > 0) await store(refreshed, statsCacheControl(refreshed))
+        if (refreshed && statsAge(refreshed) > 0) {
+          await store(refreshed, statsCacheControl(refreshed))
+          await saveStatsFallback(env, refreshed)
+        }
       })().catch(() => {}))
     }
   }
