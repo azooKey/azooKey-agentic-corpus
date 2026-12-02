@@ -215,7 +215,7 @@ test('both public stats endpoints share a canonical edge snapshot and its expira
 })
 
 
-test('expired stats are returned immediately while a fresh snapshot is computed', async t => {
+test('expired stats are served without asking Postgres to recompute them', async t => {
   const origin = 'https://corpus.example.test'
   const stats = { total: 4, datasets: [{ slug: 'test' }], leaderboard: [{ display_name: 'previously visible' }] }
   const expiry = new Date(Date.now() + 40_000).toISOString()
@@ -226,13 +226,12 @@ test('expired stats are returned immediately while a fresh snapshot is computed'
     put: async (_key: Request, value: Response) => { entry = value.clone() },
   } } })
   t.after(() => Reflect.deleteProperty(globalThis, 'caches'))
-  let completeRefresh!: (response: Response) => void
-  const refresh = new Promise<Response>(resolve => { completeRefresh = resolve })
+  let rpcCalls = 0
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init: RequestInit) => {
     assert.match(String(input), /\/rpc\/corpus_stats_public_cached$/)
-    if (init.method === 'GET') return Response.json({ stats, expires_at: expired })
-    assert.equal(init.method, 'POST')
-    return refresh
+    assert.equal(init.method, 'GET')
+    rpcCalls++
+    return Response.json({ stats, expires_at: rpcCalls === 1 ? expired : expiry })
   })
   const configured = { ...env, SUPABASE_URL: 'https://db.example.test', SUPABASE_SECRET_KEY: 'test-secret' }
   const tasks: Promise<unknown>[] = []
@@ -247,8 +246,9 @@ test('expired stats are returned immediately while a fresh snapshot is computed'
   assert.equal((await worker.fetch(request(), configured, ctx)).headers.get('X-Corpus-Stats-Stale'), '1')
   assert.equal(tasks.length, 1)
 
-  completeRefresh(Response.json({ stats, expires_at: expiry }))
+  assert.equal(rpcCalls, 1)
   await Promise.all(tasks)
+  entry = undefined
   const updated = await worker.fetch(request(), configured, ctx)
   assert.equal(updated.headers.get('X-Corpus-Stats-Stale'), null)
   assert.deepEqual(await updated.json(), stats)
@@ -283,16 +283,16 @@ test('token issuance accepts presets and custom counts through 100,000', () => {
   for (const quota of [0, 1.5, 100_001]) assert.equal(issueRequest.safeParse({ ...input, quota }).success, false)
 })
 
-test('scheduled public statistics refresh keeps draining a backlog and saves only anonymous aggregates', async t => {
+test('scheduled public statistics sync reads once and saves only anonymous aggregates', async t => {
   const stats = { total: 4, checked: 3, datasets: [], active_agents: 1, submitted_last_24h: 2,
     activity: [{ starts_at: '2026-11-30T12:00:00Z', submitted: 2 }], leaderboard: [{ display_name: 'contributor' }] }
   const saved: string[] = []
   let calls = 0
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init: RequestInit) => {
     assert.match(String(input), /\/rpc\/corpus_stats_public_cached$/)
-    assert.equal(init.method, 'POST')
+    assert.equal(init.method, 'GET')
     calls++
-    return Response.json({ stats, expires_at: new Date(Date.now() + (calls === 1 ? -1_000 : 40_000)).toISOString() })
+    return Response.json({ stats, expires_at: new Date(Date.now() + 40_000).toISOString() })
   })
   await worker.scheduled(undefined, {
     ...env, SUPABASE_URL: 'https://db.example.test', SUPABASE_SECRET_KEY: 'test-secret',
@@ -304,7 +304,7 @@ test('scheduled public statistics refresh keeps draining a backlog and saves onl
       },
     },
   })
-  assert.equal(calls, 2)
+  assert.equal(calls, 1)
   assert.equal(saved.length, 1)
   assert.deepEqual(JSON.parse(saved[0]).stats, { ...stats, active_agents: 0, leaderboard: [] })
 })

@@ -150,36 +150,20 @@ async function publicStats(request: Request, env: Env, datasetsOnly: boolean, ct
   let snapshot = cached
   if (!snapshot) {
     const rpc = rpcClient(env)
-    let fromFallback = false
     try {
-      const stored = await rpc<StatsSnapshot | null>('stats_public_cached', undefined, { readOnly: true, signal: AbortSignal.timeout(5_000) })
-      snapshot = stored ?? await rpc<StatsSnapshot | null>('stats_public_cached', undefined, { signal: AbortSignal.timeout(3_000) }) ?? undefined
+      snapshot = await rpc<StatsSnapshot | null>('stats_public_cached', undefined, { readOnly: true, signal: AbortSignal.timeout(5_000) }) ?? undefined
       if (!snapshot) throw new ApiError('DATABASE_UNAVAILABLE', 503, true)
     } catch (error) {
       const previous = await env.PUBLIC_STATS_FALLBACK?.get(statsFallbackKey, 'json').catch(() => null) as StatsSnapshot | null
       if (!previous) throw error
       snapshot = { stats: previous.stats, expires_at: new Date().toISOString() }
-      fromFallback = true
     }
 
-    const latest = snapshot
-    const store = (value: StatsSnapshot, cacheControl: string) =>
-      cache?.put(cacheKey, json(value, 200, cacheControl)).catch(() => {})
     if (ctx) {
-      ctx.waitUntil((async () => {
-        if (statsAge(latest) > 0) {
-          await store(latest, statsCacheControl(latest))
-          await saveStatsFallback(env, latest)
-          return
-        }
-        await store(latest, `public, max-age=${staleStatsCacheSeconds}`)
-        if (fromFallback) return
-        const refreshed = await rpc<StatsSnapshot | null>('stats_public_cached', undefined, { signal: AbortSignal.timeout(10_000) })
-        if (refreshed && statsAge(refreshed) > 0) {
-          await store(refreshed, statsCacheControl(refreshed))
-          await saveStatsFallback(env, refreshed)
-        }
-      })().catch(() => {}))
+      const cacheControl = statsAge(snapshot) > 0
+        ? statsCacheControl(snapshot)
+        : `public, max-age=${staleStatsCacheSeconds}`
+      ctx.waitUntil(cache?.put(cacheKey, json(snapshot, 200, cacheControl)).catch(() => {}) ?? Promise.resolve())
     }
   }
   const stale = statsAge(snapshot) <= 0
@@ -239,14 +223,9 @@ async function route(request: Request, env: Env, headers: Headers, ctx?: WorkerC
 export default {
   async scheduled(_controller: unknown, env: Env) {
     const rpc = rpcClient(env)
-    const started = Date.now()
-    for (let batch = 0; batch < 4 && Date.now() - started < 20_000; batch++) {
-      const snapshot = await rpc<StatsSnapshot | null>('stats_public_cached', undefined, { signal: AbortSignal.timeout(50_000) })
-      if (snapshot && statsAge(snapshot) > 0) {
-        await saveStatsFallback(env, snapshot)
-        return
-      }
-    }
+    const snapshot = await rpc<StatsSnapshot | null>('stats_public_cached', undefined,
+      { readOnly: true, signal: AbortSignal.timeout(10_000) })
+    if (snapshot && statsAge(snapshot) > 0) await saveStatsFallback(env, snapshot)
   },
 
   async fetch(request: Request, env: Env, ctx?: WorkerContext): Promise<Response> {
