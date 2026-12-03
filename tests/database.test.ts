@@ -277,6 +277,38 @@ test('an ordinary lease draws across datasets and checks every dataset policy', 
     firstIsFixture ? ['CC0-1.0'] : ['CC-BY-SA-4.0', 'CC-BY-SA-4.0'])
 })
 
+test('numbered draws cover old and new work and find the final item across gaps', async t => {
+  const setup = '20261203000200_claim_draw_slots.sql'
+  const activate = '20261203000300_sample_claim_slots.sql'
+  const db = await database(setup)
+  t.after(() => db.pg.close())
+  const { pg, dataset, rpc } = db
+  const [template] = await fixtureRows()
+  const rows = Array.from({ length: 180 }, (_, i) => ({ ...template, source_id: String(i) }))
+  await rpc('import', dataset, rows.slice(0, 90))
+  await pg.exec(await readFile('supabase/migrations/' + setup, 'utf8'))
+  await rpc('import', dataset, rows.slice(90, 170))
+  await pg.exec(await readFile('supabase/migrations/' + activate, 'utf8'))
+  await rpc('import', dataset, rows.slice(170))
+  await rpc('dataset_policy', dataset, approved)
+  assert.equal((await pg.query<{ n: number }>('select count(*)::int as n from corpus.claim_draw_slots')).rows[0].n, 180)
+  const person = await participant(db, 'alex', 100)
+  const lease = await claim(db, person, 20)
+  assert.equal(new Set(lease.items.map(item => item.sample_id)).size, 20)
+  await rpc('release', person.hash, lease.lease_id)
+
+  // Make the sole remaining candidate impossible to find with this seeded draw.
+  const last = (await pg.query<{ id: string; sample_id: string }>(
+    'select id, sample_id from corpus.work_items order by id limit 1')).rows[0]
+  await pg.query('update corpus.work_items set completed_by = $1 where id <> $2', [person.id, last.id])
+  await pg.query('update corpus.claim_draw_slots set slot = 1000000000 where work_id = $1', [last.id])
+  await pg.query('select setseed(0.125)')
+  const sparse = await claim(db, person, 20)
+  assert.deepEqual(sparse.items.map(item => item.sample_id), [last.sample_id])
+  const other = await participant(db, 'ben', 50)
+  assert.equal((await claim(db, other, 20)).status, 'no_tasks')
+})
+
 test('claim can distribute a new version and non-reading input without a lease schema change', async t => {
   const db = await database()
   t.after(() => db.pg.close())
