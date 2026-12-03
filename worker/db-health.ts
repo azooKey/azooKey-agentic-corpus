@@ -58,7 +58,7 @@ async function measure<T>(url: URL, headers: HeadersInit, timeoutMs: number,
   const start = Date.now()
   let status: number | null = null
   try {
-    const response = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) })
+    const response = await fetch(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) })
     status = response.status
     const data = await decode(response)
     return { status, elapsed_ms: Date.now() - start, data }

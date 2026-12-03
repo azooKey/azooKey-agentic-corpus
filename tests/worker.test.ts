@@ -319,7 +319,7 @@ test('the health sample survives a DB read failure and retains only selected met
       assert.equal(init.method, 'GET')
       return Response.json({ code: 'PGRST000' }, { status: 504 })
     }
-    assert.equal(init.redirect, 'error')
+    assert.equal(init.redirect, 'manual')
     if (path.startsWith('/auth/v1/admin/users/')) {
       return Response.json({ error_code: 'user_not_found', internal: 'private' }, { status: 404 })
     }
