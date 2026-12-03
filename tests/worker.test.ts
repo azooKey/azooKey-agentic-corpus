@@ -328,6 +328,10 @@ test('the health sample survives a DB read failure and retains only selected met
       'node_cpu_seconds_total{cpu="0",mode="iowait"} 10',
       'node_cpu_seconds_total{cpu="1",mode="iowait"} 20',
       'node_disk_read_bytes_total{device="nvme0n1"} 2048',
+      'node_boot_time_seconds 1796290000',
+      'node_vmstat_pswpin 942',
+      'node_vmstat_pswpout 0',
+      'node_pressure_memory_stalled_seconds_total 3.5',
       'pg_stat_database_temp_bytes_total{datname="postgres"} 8192',
       'pg_stat_database_temp_bytes_total{datname="private-database"} 10000',
       'pg_unused_metric{user="private"} 50',
@@ -350,6 +354,10 @@ test('the health sample survives a DB read failure and retains only selected met
   assert.deepEqual(saved.metrics.data, {
     'node_cpu_seconds_total.iowait': 30,
     'node_disk_read_bytes_total.nvme0n1': 2048,
+    node_boot_time_seconds: 1796290000,
+    node_vmstat_pswpin: 942,
+    node_vmstat_pswpout: 0,
+    node_pressure_memory_stalled_seconds_total: 3.5,
     pg_stat_database_temp_bytes_total: 8192,
   })
 })

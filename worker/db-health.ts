@@ -4,7 +4,10 @@ const sampleIntervalMs = 5 * 60_000
 const sampleRetentionSeconds = 14 * 24 * 60 * 60
 const missingUserId = '00000000-0000-4000-8000-000000000000'
 const trackedMetrics = new Set([
-  'node_load1', 'node_load5', 'node_cpu_seconds_total',
+  'node_boot_time_seconds', 'node_load1', 'node_load5', 'node_cpu_seconds_total',
+  'node_vmstat_pswpin', 'node_vmstat_pswpout', 'node_vmstat_pgmajfault', 'node_vmstat_oom_kill',
+  'node_pressure_memory_waiting_seconds_total', 'node_pressure_memory_stalled_seconds_total',
+  'node_pressure_io_waiting_seconds_total', 'node_pressure_io_stalled_seconds_total',
   'node_memory_MemAvailable_bytes', 'node_memory_MemTotal_bytes',
   'node_memory_SwapFree_bytes', 'node_memory_SwapTotal_bytes',
   'node_disk_reads_completed_total', 'node_disk_writes_completed_total',
