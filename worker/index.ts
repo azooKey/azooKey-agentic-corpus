@@ -7,6 +7,7 @@ import { taskDefinition, taskDefinitions } from '../shared/tasks'
 import { authAction, checkOrigin, contributor } from './auth'
 import { hashToken, newAgentToken, rpcClient, type Env } from './database'
 import { ApiError, errorResponse, json, readJson } from './http'
+import { recordDatabaseHealth, shouldRecordHealth } from './db-health'
 
 async function rateLimit(env: Env, key: string) {
   const { success } = await env.API_RATE_LIMIT.limit({ key })
@@ -221,11 +222,25 @@ async function route(request: Request, env: Env, headers: Headers, ctx?: WorkerC
 }
 
 export default {
-  async scheduled(_controller: unknown, env: Env) {
-    const rpc = rpcClient(env)
-    const snapshot = await rpc<StatsSnapshot | null>('stats_public_cached', undefined,
-      { readOnly: true, signal: AbortSignal.timeout(10_000) })
-    if (snapshot && statsAge(snapshot) > 0) await saveStatsFallback(env, snapshot)
+  async scheduled(controller: { scheduledTime: number } | undefined, env: Env) {
+    const start = Date.now()
+    const snapshot = Promise.resolve().then(() => rpcClient(env)<StatsSnapshot | null>('stats_public_cached', undefined,
+      { readOnly: true, signal: AbortSignal.timeout(10_000) }))
+    const sync = snapshot.then(async value => {
+      if (value && statsAge(value) > 0) await saveStatsFallback(env, value)
+    })
+    if (!controller || !shouldRecordHealth(controller.scheduledTime, env)) return sync
+
+    const dataApi = snapshot.then(value => ({
+      elapsed_ms: Date.now() - start,
+      outcome: value ? 'ok' as const : 'empty' as const,
+      stats_as_of: value?.stats.activity_as_of,
+    }), () => ({ elapsed_ms: Date.now() - start, outcome: 'unavailable' as const }))
+    const [statsResult, healthResult] = await Promise.allSettled([
+      sync, recordDatabaseHealth(env, controller.scheduledTime, dataApi),
+    ])
+    if (healthResult.status === 'rejected') console.error('Database health sample could not be saved')
+    if (statsResult.status === 'rejected') throw statsResult.reason
   },
 
   async fetch(request: Request, env: Env, ctx?: WorkerContext): Promise<Response> {

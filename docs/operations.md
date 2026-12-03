@@ -113,3 +113,16 @@ python scripts/prepare_jawiki.py assemble --count 10000 \
 データセットには日本語版 Wikipedia の執筆者を帰属先として記録し、
 抜粋に初期読みを追加したことと、各文の固定版を示します。
 [Wikimedia の利用規約](https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use)・[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
+
+## Supabase の接続と負荷の記録
+
+本番の Worker は5分ごとに、Supabase の Data API の応答時間、Auth の DB 読み取り結果、Metrics API の CPU 時間・メモリ・ディスク I/O・一時ファイルのカウンターを計測します。通常の進捗同期の読み取りを計測にも使います。Auth は計測専用の存在しない ID を問い合わせるため、`db_lookup_ok: true` の 404 が正常です。Metrics API の失敗、HTTP ステータス、経過時間も記録します。
+
+記録先は既存の Cloudflare KV です。日時は UTC で、14日後に失効します。公開 API からは読めません。
+
+```sh
+npx wrangler kv key list --binding PUBLIC_STATS_FALLBACK --remote --prefix db-health/v1/
+npx wrangler kv key get 'db-health/v1/<一覧の日時>' --binding PUBLIC_STATS_FALLBACK --remote --text
+```
+
+CPU と I/O の累積カウンターは連続する計測値の差を経過時間で割って比較します。Metrics API に含まれない Disk IO Balance は Supabase の Observability → Overview → Database で確認します。

@@ -15,7 +15,7 @@ export interface Env {
   PUBLIC_DIFF_REPO?: string
   PUBLIC_STATS_FALLBACK?: {
     get(key: string, type: 'json'): Promise<unknown>
-    put(key: string, value: string): Promise<void>
+    put(key: string, value: string, options?: { expirationTtl: number }): Promise<void>
   }
 }
 

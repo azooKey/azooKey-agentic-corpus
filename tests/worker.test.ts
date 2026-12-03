@@ -308,3 +308,70 @@ test('scheduled public statistics sync reads once and saves only anonymous aggre
   assert.equal(saved.length, 1)
   assert.deepEqual(JSON.parse(saved[0]).stats, { ...stats, active_agents: 0, leaderboard: [] })
 })
+
+test('the health sample survives a DB read failure and retains only selected metrics', async t => {
+  const time = Date.parse('2026-12-03T00:10:00.000Z')
+  const storage = new Map<string, string>()
+  t.mock.method(console, 'error', () => {})
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init: RequestInit) => {
+    const path = new URL(String(input)).pathname
+    if (path === '/rest/v1/rpc/corpus_stats_public_cached') {
+      assert.equal(init.method, 'GET')
+      return Response.json({ code: 'PGRST000' }, { status: 504 })
+    }
+    assert.equal(init.redirect, 'error')
+    if (path.startsWith('/auth/v1/admin/users/')) {
+      return Response.json({ error_code: 'user_not_found', internal: 'private' }, { status: 404 })
+    }
+    assert.equal(path, '/customer/v1/privileged/metrics')
+    return new Response([
+      'node_cpu_seconds_total{cpu="0",mode="iowait"} 10',
+      'node_cpu_seconds_total{cpu="1",mode="iowait"} 20',
+      'node_disk_read_bytes_total{device="nvme0n1"} 2048',
+      'pg_stat_database_temp_bytes_total{datname="postgres"} 8192',
+      'pg_stat_database_temp_bytes_total{datname="private-database"} 10000',
+      'pg_unused_metric{user="private"} 50',
+    ].join('\n'))
+  })
+  await assert.rejects(worker.scheduled({ scheduledTime: time }, {
+    ...env, SUPABASE_URL: 'https://abcdefghijklmnopqrst.supabase.co', SUPABASE_SECRET_KEY: 'test-secret',
+    PUBLIC_STATS_FALLBACK: {
+      get: async () => null,
+      put: async (key, value, options) => {
+        assert.equal(options?.expirationTtl, 14 * 24 * 60 * 60)
+        storage.set(key, value)
+      },
+    },
+  }))
+  assert.equal(storage.size, 1)
+  const saved = JSON.parse(storage.get('db-health/v1/2026-12-03T00:10:00.000Z')!)
+  assert.equal(saved.data_api.outcome, 'unavailable')
+  assert.deepEqual(saved.auth.data, { db_lookup_ok: true })
+  assert.deepEqual(saved.metrics.data, {
+    'node_cpu_seconds_total.iowait': 30,
+    'node_disk_read_bytes_total.nvme0n1': 2048,
+    pg_stat_database_temp_bytes_total: 8192,
+  })
+})
+
+test('the health sample records upstream 504s without keeping response bodies', async t => {
+  const time = Date.parse('2026-12-03T00:15:00.000Z')
+  const storage = new Map<string, string>()
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    if (new URL(String(input)).pathname.startsWith('/rest/')) return Response.json(null)
+    return new Response('internal upstream details', { status: 504 })
+  })
+  await worker.scheduled({ scheduledTime: time }, {
+    ...env, SUPABASE_URL: 'https://abcdefghijklmnopqrst.supabase.co', SUPABASE_SECRET_KEY: 'test-secret',
+    PUBLIC_STATS_FALLBACK: {
+      get: async () => null,
+      put: async (key, value) => { storage.set(key, value) },
+    },
+  })
+  const raw = storage.get('db-health/v1/2026-12-03T00:15:00.000Z')!
+  assert.doesNotMatch(raw, /internal upstream details|test-secret/)
+  const saved = JSON.parse(raw)
+  assert.equal(saved.data_api.outcome, 'empty')
+  assert.equal(saved.auth.status, 504)
+  assert.equal(saved.metrics.status, 504)
+})
