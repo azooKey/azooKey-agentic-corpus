@@ -836,3 +836,35 @@ test('personal stats include unprocessed submissions and invalidations without d
   await refresh()
   await check(0, 0)
 })
+
+test('personal correction history paginates visible proposals in stable newest-first order', async t => {
+  const db = await database()
+  t.after(() => db.pg.close())
+  const { pg, rpc, dataset } = db
+  const { id: hidden } = await rpc<{ id: string }>('dataset_register', {
+    ...JSON.parse(await readFile('fixtures/dataset.json', 'utf8')), slug: 'hidden-history',
+  })
+  const [template] = await fixtureRows()
+  const rows = Array.from({ length: 24 }, (_, i) => ({ ...template, source_id: String(i) }))
+  await rpc('import', dataset, rows.slice(0, 22))
+  await rpc('import', hidden, rows.slice(22))
+  for (const id of [dataset, hidden]) await rpc('dataset_policy', id, approved)
+  const person = await participant(db, 'alice', 50)
+  const lease = await claim(db, person, 24)
+  await submit(db, person, lease, randomUUID(), resultsFor(lease, correctionA))
+  await rpc('dataset_policy', hidden, { ...approved, allow_agent_input: false, paused: true })
+  await pg.query(`update corpus.annotations a set created_at = now() +
+    case when s.dataset_revision_id = $1 then interval '1 hour' else interval '0' end
+    from corpus.samples s where s.id = a.sample_id`, [hidden])
+  const expected = (await pg.query<{ id: string }>(`select a.id from corpus.annotations a
+    join corpus.samples s on s.id = a.sample_id where s.dataset_revision_id = $1
+    order by a.created_at desc, a.id desc`, [dataset])).rows.map(r => r.id)
+  assert.equal(expected.length, 22)
+  const history = (offset: number) => rpc<{ items: { id: string }[]; has_more: boolean }>('corrections_me', person.id, offset)
+  const first = await history(0)
+  const next = await history(20)
+  assert.deepEqual(first.items.map(item => item.id), expected.slice(0, 20))
+  assert.equal(first.has_more, true)
+  assert.deepEqual(next.items.map(item => item.id), expected.slice(20))
+  assert.equal(next.has_more, false)
+})
