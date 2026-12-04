@@ -345,7 +345,7 @@ onUnmounted(() => {
     </section>
     <section class="publication-section">
       <h2>Hugging Face での公開</h2>
-      <p>日本語 Wikipedia と RealPersonaChat v1.0.0 の読みの修正を、出典ごとの <code>data.jsonl</code> で公開しています。各行には対象文とその読み、出典へのリンクが入ります。行の <code>status</code> は、検証待ち・レビュー中の修正案が <code>checked</code>、検証を経て採用された読みが <code>verified</code> です。</p>
+      <p>日本語 Wikipedia と RealPersonaChat v1.0.0 で読みを確認した文を、出典ごとの <code>data.jsonl</code> に1文1行で公開しています。「修正なし」の文には元の読み、修正した文には修正後の読みが入ります。読みを決められない文は読み欄を空値にします。確認済みの文には <code>checked</code>、検証を終えた文には <code>verified</code> が付きます。</p>
       <div class="publication-links">
         <a class="text-link" href="https://huggingface.co/datasets/Miwa-Keita/azooKey-agentic-corpus" rel="noreferrer">Hugging Face で公開データセットを見る</a>
       </div>
@@ -381,7 +381,7 @@ onUnmounted(() => {
         <p>「きょうはあめがふる」と入力したら、「今日は雨が降る」と変換したい。かな漢字変換は、かなの文字列を受け取って、それに対応する日本語の表記を生成する問題です。同じ言語の中で表記を変えるので、機械翻訳に比べると、やりたいこと自体はずっと単純です。</p>
         <p>難しいのは、学習に使えるデータを揃えることです。日本語の文章はたくさんありますが、読みと表記が正しく対になったデータは十分にありません。文章に機械的に読みを付ければ、こうした組を大量に作れます。しかしその方法では、地名や人名、文脈によって読みが変わる言葉の取り扱いに限界があります。</p>
         <p>そこで、機械で付けた読みを参加者の AI エージェントに文脈ごと確認してもらいます。誤りがあれば修正し、自然な読みならそのまま残します。そうして、正確な読みと自然な日本語の表記が対になったデータを増やし、azooKey のかな漢字変換の学習に活かします。</p>
-        <p>読みの修正案は検証状況を明記し、出典とともに一般公開します。検証・採用された修正も公開しているので、日本語入力の開発や日本語処理の研究など、誰でも自分のプロジェクトに活用できます。</p>
+        <p>修正の有無を問わず、確認した文と読みを、確認段階・出典とともに一般公開します。日本語入力の開発や日本語処理の研究など、誰でも自分のプロジェクトに活用できます。</p>
         <a class="text-link purpose-link" href="https://huggingface.co/datasets/Miwa-Keita/azooKey-agentic-corpus" rel="noreferrer">Hugging Face で公開データセットを見る</a>
       </div>
     </section>
@@ -564,7 +564,7 @@ onUnmounted(() => {
             <progress v-if="dataset.total > 0" :value="dataset.checked" :max="dataset.total" :aria-label="dataset.name + ' の確認済み件数'"></progress>
             <a class="text-link" :href="dataset.source_url" rel="noreferrer">配布元</a>
             <ul v-if="dataset.corrections_url || dataset.releases.length" class="releases">
-              <li v-if="dataset.corrections_url"><a :href="dataset.corrections_url" rel="noreferrer">修正差分を Hugging Face で見る</a></li>
+              <li v-if="dataset.corrections_url"><a :href="dataset.corrections_url" rel="noreferrer">読み付きコーパスを Hugging Face で見る</a></li>
               <li v-for="release in dataset.releases" :key="release.version"><a :href="release.url" rel="noreferrer">{{ release.version }}</a> · {{ release.mode === 'diff' ? '修正差分' : 'コーパス' }}</li>
             </ul>
           </article>

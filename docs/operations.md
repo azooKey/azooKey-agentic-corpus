@@ -67,13 +67,13 @@ npm run ops -- publish-link <dataset-id> v0.1.0 https://huggingface.co/datasets/
 
 Hugging Face へ出す際は、出典・帰属・用途・品質結果を Dataset Card に記載し、元データの条件に従います。Hugging Face で実際に公開した後に `publish-link` を実行すると、サイトのデータセット欄にもリンクが出ます。
 
-### 読みの修正差分と検証中の案を定期公開する
+### 確認した文と読みを定期公開する
 
-`.github/workflows/publish-corrections.yml` は毎時15分ごろに公開対象を確認します。出典ごとの `data.jsonl` に、公開に同意した参加者の検証待ち・レビュー中の修正案（`status: "checked"`）と、検証を経て採用された修正（`status: "verified"`）をまとめます。不採用の案は最新版から外れます。以前の版は Hugging Face のコミット履歴から参照できます。
+`.github/workflows/publish-corrections.yml` は毎時15分ごろに公開対象を確認します。出典ごとの `data.jsonl` に、判定が提出された文を1文1行で収録します。修正なしの文は元の読み、修正ありの文は修正後の読みを載せます。読みが定まらない場合は `reading: null` とし、公開可能な検証中の修正案は同じ行の `proposed_readings` に入ります。`status` は確認済みが `checked`、検証が済むと `verified` です。以前の版は Hugging Face のコミット履歴から参照できます。
 
 日本語 Wikipedia は `jawiki/`、RealPersonaChat v1.0.0 は `real-persona-chat/` に格納します。各行には読みの対象文（`text`）とその読み（`reading`）、記事や対話ファイルの固定版リンク（`source_group_id`）が入ります。各ディレクトリの `manifest.json` には全行数、ステータス別の行数、JSONL と Dataset Card の SHA-256 が入ります。両方の出典を確認し、前回から変わった内容と Dataset Card を同じコミットで更新します。
 
-公開ジョブは各出典を文の UUID の先頭桁で16区間に分け、順に取得します。同じ文の修正案と検証結果は同じリクエストで読み取ります。取得後に変わった判定は次回の更新に反映されます。一部の区間を取得できない場合、その回の公開を中止して前回の版を維持します。
+公開ジョブは各出典を文の UUID の上位6ビットで64区間に分け、順に取得します。同じ文の修正案と検証結果は同じリクエストで読み取ります。取得後に変わった判定は次回の更新に反映されます。一部の区間を取得できない場合、その回の公開を中止して前回の版を維持します。
 
 Hugging Face のデータセット設定で Trusted Publisher を作成し、GitHub Actions の `repository`、`branch`、`workflow` を `azooKey/azooKey-agentic-corpus`、`main`、`publish-corrections.yml` に設定します。Actions の手動実行では、修正がまだない場合も Hugging Face との認証を確認します。
 

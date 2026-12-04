@@ -17,18 +17,18 @@ configs:
 
 # azooKey Agentic Corpus
 
-[azooKey Agentic Corpus](https://corpus.azookey.com/) に投稿された、日本語 Wikipedia と RealPersonaChat v1.0.0 の読みの修正です。
+[azooKey Agentic Corpus](https://corpus.azookey.com/) で読みを確認した、日本語 Wikipedia と RealPersonaChat v1.0.0 の文を1文1行で配布します。初期の読みをそのまま使える文も含みます。
 
-| 出典 | 読みの修正案 | 件数と版情報 |
+| 出典 | 本文と読み | 件数と版情報 |
 | --- | --- | --- |
 | 日本語 Wikipedia | [jawiki/data.jsonl](jawiki/data.jsonl) | [jawiki/manifest.json](jawiki/manifest.json) |
 | RealPersonaChat v1.0.0 | [real-persona-chat/data.jsonl](real-persona-chat/data.jsonl) | [real-persona-chat/manifest.json](real-persona-chat/manifest.json) |
 
-`text` はタスクに提示した対象文全体で、`reading` は同じ文全体に対応する読みです。`source_sample_id` は抜粋の識別子、`source_group_id` は記事の固定版や対話ファイルへのリンクです。各行に `task_version`、`quality_control_version`、`status` も含まれます。
+各行の `text` は対象文全体、`initial_reading` は機械が付けた元の読みです。`verdict` が `correct`（修正なし）の行では、`reading` に元の読みをそのまま収録します。`incorrect` の行では修正後の読みを収録します。
 
-各行は1つの修正案です。`status` が `checked` の案は、参加者が読みを確認して提案し、検証待ちまたはレビュー中です。同じ文に複数の読みの案が載ることがあります。`verified` は検証を経て採用された読みです。採否が決まると、次の更新で採用された案が `verified` になり、不採用の案は最新版から外れます。
+`status` は確認段階を表します。`checked` は最初の判定が提出された文、`verified` は別の参加者の確認などを経て判定が確定した文です。読みを一つに決められない文や判定対象外の文も収録し、`reading` を `null` とします。判定の確定前は `verdict` も `null` の場合があります。公開可能な検証中の修正候補は同じ行の `proposed_readings` に入ります。
 
-検証済みの修正だけを利用するには、対象の `data.jsonl` から `status == "verified"` の行を選んでください。特定の版を利用するときは Hugging Face のコミット ID で版を固定できます。
+検証済みの本文・読みの組を使う場合は `status == "verified"` かつ `reading != null` の行を選んでください。`source_sample_id` は文の識別子、`source_group_id` は出典の固定版リンクです。特定の版を利用するときは Hugging Face のコミット ID で固定できます。
 
 ## 出典とライセンス
 

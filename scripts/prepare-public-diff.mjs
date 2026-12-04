@@ -15,18 +15,21 @@ const sources = [
 const card = await readFile(new URL('../docs/huggingface-dataset-card.md', import.meta.url), 'utf8')
 const cardDigest = createHash('sha256').update(card).digest('hex')
 
-function encodeRows(rows, status) {
-  return rows.map(({ source_sample_id, source_group_id, task_version, text, reading, quality_control_version, status: sourceStatus }) => {
-    if (typeof source_sample_id !== 'string' || typeof text !== 'string' || !text.trim()
-      || typeof source_group_id !== 'string' || !source_group_id.startsWith('https://')
-      || typeof reading !== 'string' || !reading || !Number.isInteger(task_version)
-      || (status === 'checked' && !['pending_verification', 'under_review'].includes(sourceStatus))) {
-      throw new Error('Unexpected correction row format')
-    }
-    return JSON.stringify({ source_sample_id, source_group_id, task_version, text, reading, quality_control_version, status }) + '\n'
-  }).join('')
+function encodeRow(row) {
+  const { source_sample_id, source_group_id, task_version, text, initial_reading, reading,
+    proposed_readings, verdict, quality_control_version, status } = row
+  if (typeof source_sample_id !== 'string' || !source_sample_id || typeof text !== 'string' || !text.trim()
+    || typeof source_group_id !== 'string' || !source_group_id.startsWith('https://')
+    || !Number.isInteger(task_version) || typeof initial_reading !== 'string' || !initial_reading
+    || !['checked', 'verified'].includes(status) || !['correct', 'incorrect', 'ambiguous', 'invalid', null].includes(verdict)
+    || (verdict === 'correct' && reading !== initial_reading)
+    || (['correct', 'incorrect'].includes(verdict) ? typeof reading !== 'string' || !reading : reading !== null)
+    || !Array.isArray(proposed_readings) || proposed_readings.some(value => typeof value !== 'string' || !value)) {
+    throw new Error('Unexpected reading row format')
+  }
+  return JSON.stringify({ source_sample_id, source_group_id, task_version, text, initial_reading, reading,
+    proposed_readings, verdict, quality_control_version, status }) + '\n'
 }
-
 
 async function fetchForPublication(url, headers) {
   const retryableStatuses = new Set([408, 429, 500, 502, 503, 504])
@@ -48,30 +51,37 @@ async function fetchForPublication(url, headers) {
 }
 
 async function readSource(dataset, revision) {
-  const url = new URL(`/api/v1/datasets/${dataset}/${revision}/corrections`, origin)
+  const url = new URL(`/api/v1/datasets/${dataset}/${revision}/readings`, origin)
   const items = []
-  const pending_items = []
+  const seen = new Set()
+  const counts = { checked: 0, verified: 0 }
   let metadata
-  for (const shard of '0123456789abcdef') {
-    url.searchParams.set('shard', shard)
+  for (let part = 0; part < 64; part++) {
+    url.searchParams.set('part', String(part))
     const response = await fetchForPublication(url)
-    if (!response.ok) throw new Error(`${dataset}/${shard}: reading corrections failed (HTTP ${response.status})`)
+    if (!response.ok) throw new Error(`${dataset}/${part}: reading corrections failed (HTTP ${response.status})`)
     const page = JSON.parse(response.text)
-    if (page.shard !== shard || page.format_version !== 1 || page.dataset !== dataset || page.source_revision !== revision
-      || !Array.isArray(page.items) || !Array.isArray(page.pending_items)) {
-      throw new Error(`${dataset}/${shard}: unexpected correction snapshot format`)
+    if (page.part !== part || page.format_version !== 1 || page.dataset !== dataset || page.source_revision !== revision
+      || !Array.isArray(page.items)) {
+      throw new Error(`${dataset}/${part}: unexpected correction snapshot format`)
     }
     const { name, source_url, license, attribution } = page
     const current = { name, source_url, license, attribution }
     if (Object.values(current).some(value => typeof value !== 'string')
       || (metadata && Object.keys(current).some(key => current[key] !== metadata[key]))) {
-      throw new Error(`${dataset}/${shard}: inconsistent correction snapshot metadata`)
+      throw new Error(`${dataset}/${part}: inconsistent correction snapshot metadata`)
     }
     metadata = current
-    for (const item of page.items) items.push(item)
-    for (const item of page.pending_items) pending_items.push(item)
+    for (const item of page.items) {
+      const line = encodeRow(item)
+      const key = JSON.stringify([item.source_sample_id, item.task_version])
+      if (seen.has(key)) throw new Error(`${dataset}: duplicate sample ${key}`)
+      seen.add(key)
+      counts[item.status]++
+      items.push(line)
+    }
   }
-  return { ...metadata, items, pending_items }
+  return { ...metadata, jsonl: items.join(''), counts }
 }
 
 async function prepareSnapshot({ dataset, revision }) {
@@ -83,16 +93,15 @@ async function prepareSnapshot({ dataset, revision }) {
   if (!previous.ok && previous.status !== 404) {
     throw new Error(`${dataset}: reading the published manifest failed (HTTP ${previous.status})`)
   }
-  const { items, pending_items, name, source_url, license, attribution } = snapshot
-  const jsonl = encodeRows(items, 'verified') + encodeRows(pending_items, 'checked')
+  const { jsonl, counts, name, source_url, license, attribution } = snapshot
   const manifest = JSON.stringify({
-    dataset, name, source_revision: revision, source_url, license, attribution, format_version: 4,
+    dataset, name, source_revision: revision, source_url, license, attribution, format_version: 5,
     readme_sha256: cardDigest,
-    rows: items.length + pending_items.length, status_counts: { checked: pending_items.length, verified: items.length },
+    rows: counts.checked + counts.verified, status_counts: counts,
     sha256: createHash('sha256').update(jsonl).digest('hex'),
   }, null, 2) + '\n'
   const changed = !previous.ok || previous.text !== manifest
-  console.log(`${dataset}: ${items.length} accepted corrections, ${pending_items.length} pending proposals; ${changed ? 'upload needed' : 'no upload needed'}.`)
+  console.log(`${dataset}: ${counts.checked} checked and ${counts.verified} verified samples; ${changed ? 'upload needed' : 'no upload needed'}.`)
   return { dataset, jsonl, manifest, changed }
 }
 

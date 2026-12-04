@@ -512,6 +512,15 @@ test('pending publication requires consent and tracks status through adoption', 
   assert.equal((await submit(db, author, claimFirst, randomUUID(), resultsFor(claimFirst, correction))).accepted, 1)
   type Diff = { items: { reading: string; text?: string }[]; pending_items: Record<string, unknown>[] }
   const diff = () => rpc<Diff>('public_diff', 'synthetic-dialogue', 'local-v1')
+  const part = Math.floor(parseInt(claimFirst.items[0].sample_id.slice(0, 2), 16) / 4)
+  type Readings = { items: { reading: string | null; proposed_readings: string[]; status: string }[] }
+  const readings = () => rpc<Readings>('public_readings', 'synthetic-dialogue', 'local-v1', part)
+  assert.equal(await readings(), null)
+  await rpc('dataset_policy', dataset, approved)
+  const [privateProposal] = (await readings()).items
+  assert.equal(privateProposal.reading, null)
+  assert.deepEqual(privateProposal.proposed_readings, [])
+  await rpc('dataset_policy', dataset, { ...approved, allow_raw_export: false })
   assert.deepEqual((await diff()).pending_items, [])
 
   await pg.query(`insert into corpus.pending_correction_publication
@@ -529,12 +538,16 @@ test('pending publication requires consent and tracks status through adoption', 
     reading: correction.corrected_reading, quality_control_version: 'reading_review_qc/2', status: 'pending_verification' }])
   await rpc('dataset_policy', dataset, approved)
   assert.deepEqual((await diff()).pending_items, [{ ...before[0], text: claimFirst.items[0].input.text }])
+  assert.equal((await readings()).items[0].reading, correction.corrected_reading)
   assert.ok(!Object.hasOwn((await diff()).pending_items[0], 'reason'))
   const claimSecond = await claim(db, reviewer)
   assert.equal(claimSecond.items[0].sample_id, claimFirst.items[0].sample_id)
   await submit(db, reviewer, claimSecond, randomUUID(), resultsFor(claimSecond, correction))
   const after = await diff()
   assert.deepEqual((await shard(prefix)).items, after.items)
+  const [adopted] = (await readings()).items
+  assert.equal(adopted.reading, correction.corrected_reading)
+  assert.equal(adopted.status, 'verified')
   assert.deepEqual(after.pending_items, [])
   assert.equal(after.items[0].reading, correction.corrected_reading)
   assert.equal(after.items[0].text, claimFirst.items[0].input.text)
@@ -875,4 +888,33 @@ test('personal correction history paginates visible proposals in stable newest-f
   assert.equal(first.has_more, true)
   assert.deepEqual(next.items.map(item => item.id), expected.slice(20))
   assert.equal(next.has_more, false)
+})
+
+test('the public corpus includes unchanged readings before and after verification', async t => {
+  const db = await database()
+  t.after(() => db.pg.close())
+  const { rpc, pg, dataset } = db
+  const [sample] = await fixtureRows()
+  await rpc('import', dataset, [sample])
+  await rpc('dataset_policy', dataset, approved)
+  const first = await participant(db, 'alice', 2)
+  const second = await participant(db, 'bob', 2)
+  const lease = await claim(db, first)
+  const part = Math.floor(parseInt(lease.items[0].sample_id.slice(0, 2), 16) / 4)
+  type Page = { items: { reading: string | null; initial_reading: string; status: string; verdict: string }[] }
+  const page = () => rpc<Page>('public_readings', 'synthetic-dialogue', 'local-v1', part)
+  assert.deepEqual((await page()).items, [])
+  await submit(db, first, lease, randomUUID(), resultsFor(lease, { verdict: 'correct' }))
+  const [item] = (await page()).items
+  assert.equal(item.status, 'checked')
+  assert.equal(item.verdict, 'correct')
+  assert.equal(item.reading, sample.input.reading)
+  assert.equal(item.initial_reading, item.reading)
+  const review = await claim(db, second)
+  await submit(db, second, review, randomUUID(), resultsFor(review, { verdict: 'correct' }))
+  assert.deepEqual((await page()).items, [{ ...item, status: 'verified' }])
+  await rpc('dataset_policy', dataset, { ...approved, allow_raw_export: false })
+  assert.equal(await page(), null)
+  await pg.exec('set role anon')
+  await assert.rejects(page(), /permission denied/)
 })
