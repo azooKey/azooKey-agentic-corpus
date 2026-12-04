@@ -544,9 +544,14 @@ test('pending publication requires consent and tracks status through adoption', 
   const part = Math.floor(parseInt(claimFirst.items[0].sample_id.slice(0, 2), 16) / 4)
   type Readings = { items: { reading: string | null; proposed_readings: string[]; status: string }[] }
   const readings = () => rpc<Readings>('public_readings', 'synthetic-dialogue', 'local-v1', part)
+  const exportPage = () => rpc<{ items: { proposals: string[]; verified_reading: string | null }[] } | null>(
+    'reading_export_page', 'synthetic-dialogue', 'local-v1', null)
+  assert.equal(await exportPage(), null)
   assert.equal(await readings(), null)
   await rpc('dataset_policy', dataset, approved)
   const [privateProposal] = (await readings()).items
+  assert.deepEqual((await exportPage())?.items[0].proposals, [])
+  assert.equal((await exportPage())?.items[0].verified_reading, null)
   assert.equal(privateProposal.reading, null)
   assert.deepEqual(privateProposal.proposed_readings, [])
   await rpc('dataset_policy', dataset, { ...approved, allow_raw_export: false })
@@ -567,6 +572,7 @@ test('pending publication requires consent and tracks status through adoption', 
     reading: correction.corrected_reading, quality_control_version: 'reading_review_qc/2', status: 'pending_verification' }])
   await rpc('dataset_policy', dataset, approved)
   assert.deepEqual((await diff()).pending_items, [{ ...before[0], text: claimFirst.items[0].input.text }])
+  assert.deepEqual((await exportPage())?.items[0].proposals, [correction.corrected_reading])
   assert.equal((await readings()).items[0].reading, correction.corrected_reading)
   assert.ok(!Object.hasOwn((await diff()).pending_items[0], 'reason'))
   const claimSecond = await claim(db, reviewer)
@@ -574,6 +580,7 @@ test('pending publication requires consent and tracks status through adoption', 
   await submit(db, reviewer, claimSecond, randomUUID(), resultsFor(claimSecond, correction))
   const after = await diff()
   assert.deepEqual((await shard(prefix)).items, after.items)
+  assert.equal((await exportPage())?.items[0].verified_reading, correction.corrected_reading)
   const [adopted] = (await readings()).items
   assert.equal(adopted.reading, correction.corrected_reading)
   assert.equal(adopted.status, 'verified')

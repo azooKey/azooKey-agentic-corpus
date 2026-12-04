@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 
@@ -14,6 +14,21 @@ const sources = [
 ]
 const card = await readFile(new URL('../docs/huggingface-dataset-card.md', import.meta.url), 'utf8')
 const cardDigest = createHash('sha256').update(card).digest('hex')
+
+function assembleRow(row) {
+  if (!['pending', 'provisional', 'verified', 'disputed'].includes(row.state)
+      || !Array.isArray(row.proposals) || row.proposals.some(value => typeof value !== 'string' || !value)) {
+    throw new Error('Unexpected publication facts')
+  }
+  const proposed_readings = [...new Set(row.proposals)].sort()
+  const pending = row.state === 'pending' && proposed_readings.length === 1
+  const verdict = row.verdict ?? (pending ? 'incorrect' : null)
+  let reading = null
+  if (verdict === 'correct') reading = row.initial_reading
+  else if (row.state === 'verified' && verdict === 'incorrect') reading = row.verified_reading
+  else if (pending) reading = proposed_readings[0]
+  return { ...row, proposed_readings, verdict, reading, status: row.state === 'verified' ? 'verified' : 'checked' }
+}
 
 function encodeRow(row) {
   const { source_sample_id, source_group_id, task_version, text, initial_reading, reading,
@@ -35,91 +50,92 @@ async function fetchForPublication(url, headers) {
   const retryableStatuses = new Set([408, 429, 500, 502, 503, 504])
   const retryDelays = [2_000, 5_000, 10_000]
   for (let attempt = 0; ; attempt++) {
+    let delay = retryDelays[attempt]
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(30_000), headers })
       if (!retryableStatuses.has(response.status) || attempt === retryDelays.length) {
         return { ok: response.ok, status: response.status, text: await response.text() }
       }
+      const seconds = Number(response.headers.get('Retry-After'))
+      if (Number.isFinite(seconds)) delay = Math.max(delay, Math.min(120_000, seconds * 1000))
       await response.body?.cancel()
       console.warn(`HTTP ${response.status} while reading ${url}; retrying.`)
     } catch (error) {
       if (attempt === retryDelays.length) throw new Error(`Failed to read ${url}`, { cause: error })
       console.warn(`Failed to read ${url}; retrying.`)
     }
-    await wait(retryDelays[attempt])
+    await wait(delay)
   }
-}
-
-async function readSource(dataset, revision) {
-  const url = new URL(`/api/v1/datasets/${dataset}/${revision}/readings`, origin)
-  const items = []
-  const seen = new Set()
-  const counts = { checked: 0, verified: 0 }
-  let metadata
-  for (let part = 0; part < 64; part++) {
-    url.searchParams.set('part', String(part))
-    const response = await fetchForPublication(url)
-    if (!response.ok) throw new Error(`${dataset}/${part}: reading corrections failed (HTTP ${response.status})`)
-    const page = JSON.parse(response.text)
-    if (page.part !== part || page.format_version !== 1 || page.dataset !== dataset || page.source_revision !== revision
-      || !Array.isArray(page.items)) {
-      throw new Error(`${dataset}/${part}: unexpected correction snapshot format`)
-    }
-    const { name, source_url, license, attribution } = page
-    const current = { name, source_url, license, attribution }
-    if (Object.values(current).some(value => typeof value !== 'string')
-      || (metadata && Object.keys(current).some(key => current[key] !== metadata[key]))) {
-      throw new Error(`${dataset}/${part}: inconsistent correction snapshot metadata`)
-    }
-    metadata = current
-    for (const item of page.items) {
-      const line = encodeRow(item)
-      const key = JSON.stringify([item.source_sample_id, item.task_version])
-      if (seen.has(key)) throw new Error(`${dataset}: duplicate sample ${key}`)
-      seen.add(key)
-      counts[item.status]++
-      items.push(line)
-    }
-  }
-  return { ...metadata, jsonl: items.join(''), counts }
 }
 
 async function prepareSnapshot({ dataset, revision }) {
-  const manifestPath = `${dataset}/manifest.json`
-  const [snapshot, previous] = await Promise.all([
-    readSource(dataset, revision),
-    fetchForPublication(`https://huggingface.co/datasets/${repo}/resolve/main/${manifestPath}`, { 'Cache-Control': 'no-cache' }),
-  ])
-  if (!previous.ok && previous.status !== 404) {
-    throw new Error(`${dataset}: reading the published manifest failed (HTTP ${previous.status})`)
+  const destination = join(output, dataset)
+  const previous = await fetchForPublication(`https://huggingface.co/datasets/${repo}/resolve/main/${dataset}/manifest.json`,
+    { 'Cache-Control': 'no-cache' })
+  if (!previous.ok && previous.status !== 404) throw new Error(`${dataset}: manifest returned HTTP ${previous.status}`)
+
+  const url = new URL(`/api/v1/datasets/${dataset}/${revision}/reading-export`, origin)
+  const counts = { checked: 0, verified: 0 }
+  const digest = createHash('sha256')
+  const file = await open(join(staging, dataset), 'wx')
+  let metadata
+  let after = ''
+  let pages = 0
+  try {
+    do {
+      if (after) url.searchParams.set('after', after)
+      const response = await fetchForPublication(url)
+      if (!response.ok) throw new Error(`${dataset}: export page returned HTTP ${response.status}`)
+      const page = JSON.parse(response.text)
+      const current = { name: page.name, source_url: page.source_url, license: page.license, attribution: page.attribution }
+      if (page.dataset !== dataset || page.source_revision !== revision || !Array.isArray(page.items)
+          || Object.values(current).some(value => typeof value !== 'string')
+          || (metadata && JSON.stringify(metadata) !== JSON.stringify(current))) throw new Error('Unexpected export page')
+      metadata = current
+      let last = after
+      const lines = []
+      for (const fact of page.items) {
+        if (typeof fact.id !== 'string' || fact.id <= last) throw new Error('Unordered export page')
+        last = fact.id
+        const row = assembleRow(fact)
+        lines.push(encodeRow(row))
+        counts[row.status]++
+      }
+      const chunk = lines.join('')
+      digest.update(chunk)
+      await file.writeFile(chunk)
+      const next = page.next_cursor
+      if (next !== null && (typeof next !== 'string' || next <= after || next < last)) throw new Error('Invalid export cursor')
+      after = next
+      pages++
+    } while (after)
+  } finally {
+    await file.close()
   }
-  const { jsonl, counts, name, source_url, license, attribution } = snapshot
   const manifest = JSON.stringify({
-    dataset, name, source_revision: revision, source_url, license, attribution, format_version: 5,
-    readme_sha256: cardDigest,
-    rows: counts.checked + counts.verified, status_counts: counts,
-    sha256: createHash('sha256').update(jsonl).digest('hex'),
+    dataset, name: metadata.name, source_revision: revision, source_url: metadata.source_url,
+    license: metadata.license, attribution: metadata.attribution, format_version: 5, readme_sha256: cardDigest,
+    rows: counts.checked + counts.verified, status_counts: counts, sha256: digest.digest('hex'),
   }, null, 2) + '\n'
   const changed = !previous.ok || previous.text !== manifest
-  console.log(`${dataset}: ${counts.checked} checked and ${counts.verified} verified samples; ${changed ? 'upload needed' : 'no upload needed'}.`)
-  return { dataset, jsonl, manifest, changed }
+  if (changed) {
+    await mkdir(destination, { recursive: true })
+    await rename(join(staging, dataset), join(destination, 'data.jsonl'))
+    await writeFile(join(destination, 'manifest.json'), manifest)
+  }
+  console.log(`${dataset}: ${pages} pages, ${counts.checked} checked, ${counts.verified} verified, changed=${changed}`)
+  return changed
 }
 
-// Validate every source before writing any files for the Hugging Face commit.
-const changedSnapshots = []
-for (const source of sources) {
-  const snapshot = await prepareSnapshot(source)
-  if (snapshot.changed) changedSnapshots.push(snapshot)
+let changed = false
+await mkdir(output, { recursive: true })
+const staging = await mkdtemp(join(output, '.staging-'))
+try {
+  for (const source of sources) {
+    if (await prepareSnapshot(source)) changed = true
+  }
+} finally {
+  await rm(staging, { recursive: true, force: true })
 }
-if (changedSnapshots.length) {
-  await Promise.all(changedSnapshots.map(async ({ dataset, jsonl, manifest }) => {
-    const destination = join(output, dataset)
-    await mkdir(destination, { recursive: true })
-    await Promise.all([
-      writeFile(join(destination, 'data.jsonl'), jsonl),
-      writeFile(join(destination, 'manifest.json'), manifest),
-    ])
-  }))
-  await writeFile(join(output, 'README.md'), card)
-}
-if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `changed=${changedSnapshots.length > 0}\n`)
+if (changed) await writeFile(join(output, 'README.md'), card)
+if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `changed=${changed}\n`)

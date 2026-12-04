@@ -205,6 +205,16 @@ async function route(request: Request, env: Env, headers: Headers, ctx?: WorkerC
     return json({ configured: Boolean(env.SUPABASE_URL && env.SUPABASE_PUBLISHABLE_KEY && env.SUPABASE_SECRET_KEY),
       terms: participationTerms(env) })
   }
+  const exportPage = pathname.match(/^\/api\/v1\/datasets\/([a-z0-9-]{1,64})\/([a-zA-Z0-9._-]{1,80})\/reading-export$/)
+  if (exportPage && request.method === 'GET') {
+    const after = new URL(request.url).searchParams.get('after')
+    if (after !== null && !z.uuid().safeParse(after).success) throw new ApiError('INVALID_INPUT', 400)
+    const page = await rpcClient(env)('reading_export_page', {
+      p_slug: exportPage[1], p_revision: exportPage[2], p_after: after,
+    })
+    if (!page) throw new ApiError('NOT_FOUND', 404)
+    return json(page)
+  }
   const readings = pathname.match(/^\/api\/v1\/datasets\/([a-z0-9-]{1,64})\/([a-zA-Z0-9._-]{1,80})\/readings$/)
   if (readings && request.method === 'GET') {
     const part = new URL(request.url).searchParams.get('part')

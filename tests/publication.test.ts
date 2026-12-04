@@ -19,13 +19,14 @@ test('both source folders publish checked and verified rows and drain the manife
         return { ok: true, status: 200, text: async () => { drained.add(dataset); return '{}' } }
       }
       const [, , , , dataset, revision] = url.pathname.split('/')
-      const part = Number(url.searchParams.get('part'))
-      if (part !== 0 && !drained.has(dataset)) throw new Error('Manifest body was left pending')
-      const row = { source_sample_id: String(part), source_group_id: 'https://example.org/text',
-        text: '橋', initial_reading: 'ハシ', reading: 'ハシ', verdict: 'correct', proposed_readings: [], task_version: 1, quality_control_version: 'qc' }
-      return Response.json({ dataset, source_revision: revision, part, format_version: 1,
+      const cursor = url.searchParams.get('after')
+      if (!drained.has(dataset)) throw new Error('Manifest body was left pending')
+      const row = { id: '1', source_sample_id: '1', source_group_id: 'https://example.org/text',
+        text: '橋', initial_reading: 'ハシ', verified_reading: null, verdict: 'correct', proposals: [], task_version: 1, quality_control_version: 'qc' }
+      const second = { ...row, id: '3', source_sample_id: '3', state: 'pending', verdict: null, proposals: ['バシ','バシ'] }
+      return Response.json({ dataset, source_revision: revision, next_cursor: cursor === null ? '1' : cursor === '1' ? '2' : null,
         name: dataset, source_url: row.source_group_id, license: 'CC0', attribution: 'fixture',
-        items: part === 0 ? [{ ...row, status: 'verified' }] : part === 63 ? [{ ...row, status: 'checked' }] : [] })
+        items: cursor === null ? [{ ...row, state: 'verified' }] : cursor === '1' ? [] : [second] })
     }
   `
   await promisify(execFile)(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload),
@@ -33,7 +34,9 @@ test('both source folders publish checked and verified rows and drain the manife
   for (const slug of ['jawiki', 'real-persona-chat']) {
     const raw = await readFile(join(out, slug, 'data.jsonl'), 'utf8')
     const rows = raw.trimEnd().split('\n').map(line => JSON.parse(line))
-    assert.deepEqual(rows.map(row => [row.source_sample_id, row.status]), [['0', 'verified'], ['63', 'checked']])
+    assert.deepEqual(rows.map(row => [row.source_sample_id, row.status]), [['1', 'verified'], ['3', 'checked']])
+    assert.deepEqual(rows.map(row => [row.verdict, row.reading, row.proposed_readings]),
+      [['correct', 'ハシ', []], ['incorrect', 'バシ', ['バシ']]])
     const manifest = JSON.parse(await readFile(join(out, slug, 'manifest.json'), 'utf8'))
     assert.equal(manifest.rows, rows.length)
     assert.deepEqual(manifest.status_counts, { verified: 1, checked: 1 })

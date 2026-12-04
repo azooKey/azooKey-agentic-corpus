@@ -16,7 +16,7 @@ jobs:
   publish:
     if: github.repository == 'azooKey/azooKey-agentic-corpus' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     env:
       HF_DATASET: Miwa-Keita/azooKey-agentic-corpus
       CORPUS_ORIGIN: https://corpus.azookey.com
