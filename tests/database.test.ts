@@ -69,17 +69,24 @@ async function fixtureRows() {
     .map(line => ({ priority: 0, pool: 'priority', ...JSON.parse(line) }))
 }
 
+async function refreshPublicStats<T>(db: Database) {
+  await db.pg.query('select corpus.refresh_public_stats_projection(100, 100)')
+  return (await db.rpc<{ stats: T }>('stats_public_cached')).stats
+}
+
 test('license gate, independent verification, idempotency, releases and invalidation', async t => {
   const db = await database()
   t.after(() => db.pg.close())
   const { pg, rpc, dataset } = db
   await pg.exec('set role anon')
-  await assert.rejects(rpc('stats_public'), /permission denied/)
+  await assert.rejects(rpc('stats_public_cached'), /permission denied/)
   await assert.rejects(rpc('reading_export_page', 'synthetic-dialogue', 'local-v1', null), /permission denied/)
   await assert.rejects(rpc('corrections_me', randomUUID(), 0), /permission denied/)
   await assert.rejects(pg.query('select * from corpus.samples'), /permission denied/)
   await pg.exec('reset role; set role service_role')
-  const empty = await rpc<{ activity: unknown[]; active_agents: number; submitted_last_24h: number }>('stats_public')
+  const snapshot = await rpc<{ stats: { activity: unknown[]; activity_as_of: string } }>('stats_public_cached')
+  const { activity_as_of, ...empty } = snapshot.stats
+  assert.ok(Date.parse(activity_as_of))
   assert.deepEqual({ ...empty, activity: empty.activity.length }, {
     total: 0, checked: 0, datasets: [], verified: 0, corrections: 0, leaderboard: [],
     active_agents: 0, submitted_last_24h: 0, activity: 13,
@@ -108,7 +115,7 @@ test('license gate, independent verification, idempotency, releases and invalida
   assert.equal(lease.task_type, 'reading_review')
   assert.equal(lease.task_version, 1)
   assert.equal(lease.remaining_quota, 1)
-  assert.equal((await rpc<{ active_agents: number }>('stats_public')).active_agents, 1)
+  assert.equal((await refreshPublicStats<{ active_agents: number }>(db)).active_agents, 1)
   assert.deepEqual(await claim(db, first, 1, request), lease)
   await assert.rejects(claim(db, first), /ACTIVE_LEASE/)
   await assert.rejects(submit(db, independent, lease, randomUUID(), []), /LEASE_NOT_FOUND/)
@@ -132,13 +139,13 @@ test('license gate, independent verification, idempotency, releases and invalida
   type PublicActivity = { active_agents: number; submitted_last_24h: number;
     leaderboard: { display_name: string; unchanged: number; proposals: number; verified: number; corrections: number }[];
     activity: { submitted: number }[] }
-  const publicActivity = await rpc<PublicActivity>('stats_public')
+  const publicActivity = await refreshPublicStats<PublicActivity>(db)
   assert.equal(publicActivity.active_agents, 0)
   assert.equal(publicActivity.submitted_last_24h, 1)
   assert.equal(publicActivity.activity.reduce((sum, bucket) => sum + bucket.submitted, 0), 1)
   assert.deepEqual(publicActivity.leaderboard, [{ display_name: 'alice', unchanged: 0, proposals: 1, verified: 0, corrections: 0 }])
   await rpc('update_profile', first.id, false)
-  assert.deepEqual((await rpc<PublicActivity>('stats_public')).leaderboard, [])
+  assert.deepEqual((await refreshPublicStats<PublicActivity>(db)).leaderboard, [])
   assert.deepEqual(await submit(db, first, lease, uniqueId, accepted),
     { accepted: 1, rejected: 0, remaining_quota: 1, status: 'pending_verification' })
   await assert.rejects(submit(db, first, lease, uniqueId, resultsFor(lease, { verdict: 'correct' })), /REQUEST_CONFLICT/)
@@ -154,18 +161,18 @@ test('license gate, independent verification, idempotency, releases and invalida
   await rpc('release', first.hash, next.lease_id)
   assert.equal((await claim(db, first)).status, 'quota_exhausted')
 
-  assert.equal((await rpc<{ verified: number }>('stats_public')).verified, 1)
+  assert.equal((await refreshPublicStats<{ verified: number }>(db)).verified, 1)
   assert.deepEqual(await rpc('review_queue', dataset, 100), [])
   assert.deepEqual((await rpc<{ reviews: unknown[] }>('inspect', lease.items[0].sample_id)).reviews, [])
   await rpc('update_profile', first.id, true)
-  const stats = await rpc<PublicActivity & { total: number; verified: number; corrections: number }>('stats_public')
+  const stats = await refreshPublicStats<PublicActivity & { total: number; verified: number; corrections: number }>(db)
   assert.deepEqual([stats.total, stats.verified, stats.corrections], [5, 1, 1])
   assert.deepEqual(stats.leaderboard[0], { display_name: 'alice', unchanged: 0, proposals: 1, verified: 1, corrections: 1 })
   await pg.query(
     "insert into auth.identities values (gen_random_uuid(), $1, 'github', '1432', $2, now())",
     [first.authId, { preferred_username: 'alice-github' }],
   )
-  const linked = await rpc<PublicActivity>('stats_public')
+  const linked = await refreshPublicStats<PublicActivity>(db)
   assert.deepEqual(linked.leaderboard[0], { display_name: 'alice-github', github_login: 'alice-github',
     github_id: '1432', unchanged: 0, proposals: 1, verified: 1, corrections: 1 })
   assert.equal((await rpc<{ verified: number }>('stats_me', first.id)).verified, 1)
@@ -178,11 +185,11 @@ test('license gate, independent verification, idempotency, releases and invalida
   assert.equal(output[0].row_data.reading, correction.corrected_reading)
   assert.equal(output[0].row_data.text, undefined)
   await rpc('release_publish', dataset, 'v1', 'https://huggingface.co/datasets/example/corpus')
-  const published = await rpc<{ datasets: { releases: { version: string }[] }[] }>('stats_public')
+  const published = await refreshPublicStats<{ datasets: { releases: { version: string }[] }[] }>(db)
   assert.equal(published.datasets[0].releases[0].version, 'v1')
 
   assert.deepEqual(await rpc('disable_contributor', first.id, 'test rollback'), { invalidated: 1, recomputed: 1 })
-  assert.equal((await rpc<{ verified: number }>('stats_public')).verified, 0)
+  assert.equal((await refreshPublicStats<{ verified: number }>(db)).verified, 0)
   assert.equal((await rpc<{ rows: number }>('release_create', dataset, 'v2', 'diff')).rows, 0)
   assert.deepEqual(await rpc('release_create', dataset, 'v1', 'diff'), manifest)
   assert.deepEqual(await rpc('release_page', dataset, 'v1', 0), output)
@@ -208,19 +215,19 @@ test('heartbeat, return, expiry, hidden gold and independent holdout', async t =
   await submit(db, first, batch, randomUUID(), [{ sample_id: gold.sample_id, result: { verdict: 'correct' } }])
   const score = await rpc<{ gold_seen: number; gold_correct: number }[]>('reputation', first.id)
   assert.deepEqual([score[0].gold_seen, score[0].gold_correct], [1, 1])
-  assert.equal((await rpc<{ checked: number }>('stats_public')).checked, 0)
+  assert.equal((await refreshPublicStats<{ checked: number }>(db)).checked, 0)
   const holdout = await rpc<{ accepted_results?: unknown }[]>('holdout', dataset, false)
   assert.equal(holdout.length, 1)
   assert.equal(holdout[0].accepted_results, undefined)
 
   await rpc('update_profile', first.id, true)
   type Listed = { display_name: string; unchanged: number; proposals: number; verified: number; corrections: number }
-  assert.deepEqual((await rpc<{ leaderboard: Listed[] }>('stats_public')).leaderboard, [
+  assert.deepEqual((await refreshPublicStats<{ leaderboard: Listed[] }>(db)).leaderboard, [
     { display_name: 'charlie', unchanged: 0, proposals: 0, verified: 0, corrections: 0 },
   ])
   const checked = await claim(db, first)
   await submit(db, first, checked, randomUUID(), resultsFor(checked, { verdict: 'correct' }))
-  const submitted = await rpc<{ leaderboard: Listed[]; checked: number }>('stats_public')
+  const submitted = await refreshPublicStats<{ leaderboard: Listed[]; checked: number }>(db)
   assert.equal(submitted.checked, 1)
   assert.deepEqual(submitted.leaderboard, [
     { display_name: 'charlie', unchanged: 1, proposals: 0, verified: 0, corrections: 0 },
@@ -506,7 +513,8 @@ test('the public stats snapshot is shared for 45 seconds and can only be loaded 
   await pg.exec('reset role')
   await rpc('import', dataset, await fixtureRows())
   await rpc('dataset_policy', dataset, approved)
-  assert.equal((await rpc<Snapshot['stats']>('stats_public')).total, 5)
+  assert.equal((await pg.query<{ n: number }>(
+    "select count(*)::int as n from corpus.samples where dataset_revision_id = $1 and pool in ('priority','random')", [dataset])).rows[0].n, 5)
   assert.deepEqual(await rpc('stats_public_cached'), initial)
   await pg.exec("update corpus.public_stats_cache set expires_at = now() - interval '1 second'")
   await pg.exec('begin read only')
