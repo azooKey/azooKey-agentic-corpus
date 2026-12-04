@@ -197,8 +197,8 @@ test('only HTTPS reaches the production site or agent router', async () => {
   const agent = await worker.fetch(new Request(http + '/api/v1/sessions', { method: 'POST' }), env)
   assert.equal(agent.status, 403)
   assert.deepEqual(await agent.json(), { error: { code: 'HTTPS_REQUIRED', retryable: false } })
-  const api = await worker.fetch(new Request(http + '/api/v1/datasets'), env)
-  assert.equal(api.headers.get('Location'), 'https://corpus.example.test/api/v1/datasets')
+  const api = await worker.fetch(new Request(http + '/api/v1/stats/public'), env)
+  assert.equal(api.headers.get('Location'), 'https://corpus.example.test/api/v1/stats/public')
   const staticFile = await worker.fetch(new Request('https://corpus.example.test/'), env)
   assert.equal(await staticFile.text(), 'static')
   assert.equal(staticFile.headers.get('Strict-Transport-Security'), 'max-age=31536000')
@@ -207,7 +207,7 @@ test('only HTTPS reaches the production site or agent router', async () => {
   assert.equal(local.headers.get('Strict-Transport-Security'), null)
 })
 
-test('both public stats endpoints share a canonical edge snapshot and its expiration', async t => {
+test('public stats requests reuse a canonical edge snapshot across query strings', async t => {
   const origin = 'https://corpus.example.test'
   const stats = { total: 4, datasets: [{ slug: 'test' }] }
   const expiry = new Date(Date.now() + 40_000).toISOString()
@@ -231,8 +231,10 @@ test('both public stats endpoints share a canonical edge snapshot and its expira
   assert.deepEqual(await publicStats.json(), stats)
   assert.match(publicStats.headers.get('Cache-Control') ?? '', /^public, max-age=(39|40)$/)
   await Promise.all(storage)
-  const datasets = await worker.fetch(new Request(origin + '/api/v1/datasets?also=ignored'), configured, ctx)
-  assert.deepEqual(await datasets.json(), stats.datasets)
+  const repeated = await worker.fetch(new Request(origin + '/api/v1/stats/public?also=ignored'), configured, ctx)
+  assert.deepEqual(await repeated.json(), stats)
+  const retired = await worker.fetch(new Request(origin + '/api/v1/datasets'), configured, ctx)
+  assert.equal(retired.status, 404)
   assert.equal(rpcCalls, 1)
 })
 

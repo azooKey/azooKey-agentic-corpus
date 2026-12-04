@@ -143,7 +143,7 @@ async function saveStatsFallback(env: Env, snapshot: StatsSnapshot) {
   await storage.put(statsFallbackKey, JSON.stringify({ stats, expires_at: snapshot.expires_at }))
 }
 
-async function publicStats(request: Request, env: Env, datasetsOnly: boolean, ctx?: WorkerContext) {
+async function publicStats(request: Request, env: Env, ctx?: WorkerContext) {
   const cache = (globalThis.caches as CacheStorage & { default?: Cache } | undefined)?.default
   const cacheKey = new Request(new URL('/api/_cache/public-stats-v1', request.url))
   const cached: StatsSnapshot | undefined = await cache?.match(cacheKey)
@@ -177,7 +177,7 @@ async function publicStats(request: Request, env: Env, datasetsOnly: boolean, ct
       }
     }
   }
-  const response = json(datasetsOnly ? stats.datasets : stats, 200, statsCacheControl(snapshot))
+  const response = json(stats, 200, statsCacheControl(snapshot))
   if (stale) response.headers.set('X-Corpus-Stats-Stale', '1')
   return response
 }
@@ -215,8 +215,8 @@ async function route(request: Request, env: Env, headers: Headers, ctx?: WorkerC
     if (!page) throw new ApiError('NOT_FOUND', 404)
     return json(page)
   }
-  if (['/api/v1/stats/public', '/api/v1/datasets'].includes(pathname) && request.method === 'GET') {
-    return publicStats(request, env, pathname.endsWith('/datasets'), ctx)
+  if (pathname === '/api/v1/stats/public' && request.method === 'GET') {
+    return publicStats(request, env, ctx)
   }
   if (['/api/v1/stats/me', '/api/v1/corrections/me'].includes(pathname) || pathname.startsWith('/api/v1/portal/')) {
     return portalRoute(request, env, headers, pathname)
