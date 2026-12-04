@@ -23,6 +23,7 @@ let refreshTimer: number | undefined
 let publicRefresh: Promise<void> | undefined
 let personalRevision = 0
 const stats = ref<PublicStats | null>(null)
+const listedDatasets = computed(() => stats.value?.datasets.filter(dataset => dataset.slug !== 'synthetic-dialogue') ?? [])
 const me = ref<PersonalStats | null>(null)
 const loadFailed = ref(false)
 const pilotInviteRequired = ref(false)
@@ -552,8 +553,8 @@ onUnmounted(() => {
           <h2>データセット</h2>
           <a class="text-link" href="/publication/">出典と公開の流れ</a>
         </header>
-        <div v-if="stats?.datasets.length" class="datasets">
-          <article v-for="dataset in stats.datasets" :key="dataset.slug + ':' + dataset.revision" class="dataset">
+        <div v-if="listedDatasets.length" class="datasets">
+          <article v-for="dataset in listedDatasets" :key="dataset.slug + ':' + dataset.revision" class="dataset">
             <div class="dataset-heading">
               <h3>{{ dataset.name }}</h3>
               <span v-if="dataset.paused" class="note">配布休止中</span>
