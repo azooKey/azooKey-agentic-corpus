@@ -75,8 +75,7 @@ test('license gate, independent verification, idempotency, releases and invalida
   const { pg, rpc, dataset } = db
   await pg.exec('set role anon')
   await assert.rejects(rpc('stats_public'), /permission denied/)
-  await assert.rejects(rpc('public_diff', 'synthetic-dialogue', 'local-v1'), /permission denied/)
-  await assert.rejects(rpc('public_diff_shard', 'synthetic-dialogue', 'local-v1', '0'), /permission denied/)
+  await assert.rejects(rpc('reading_export_page', 'synthetic-dialogue', 'local-v1', null), /permission denied/)
   await assert.rejects(rpc('corrections_me', randomUUID(), 0), /permission denied/)
   await assert.rejects(pg.query('select * from corpus.samples'), /permission denied/)
   await pg.exec('reset role; set role service_role')
@@ -99,8 +98,6 @@ test('license gate, independent verification, idempotency, releases and invalida
     'select auth_user_id from corpus.contributors where id = $1', [first.id])).rows[0].auth_user_id, 'alice'), first.id)
   assert.equal((await claim(db, first)).status, 'no_tasks')
   await assert.rejects(rpc('release_create', dataset, 'unapproved', 'diff'), /EXPORT_NOT_ALLOWED/)
-  const publicDiff = () => rpc<{ items: unknown[] } | null>('public_diff', 'synthetic-dialogue', 'local-v1')
-  assert.equal(await publicDiff(), null)
   await rpc('dataset_policy', dataset, { ...approved, allow_raw_export: false })
   await assert.rejects(rpc('import', dataset, rows), /PAUSE_REQUIRED/)
   const request = randomUUID()
@@ -129,7 +126,6 @@ test('license gate, independent verification, idempotency, releases and invalida
   assert.deepEqual(await rpc<CorrectionList>('corrections_me', independent.id, 0), { items: [], has_more: false })
   const listed = await rpc<CorrectionList>('corrections_me', first.id, 0)
   assert.equal(listed.items[0].status, 'pending')
-  assert.deepEqual((await publicDiff())?.items, [])
   assert.equal(listed.items[0].before_reading, 'ジャアニホンバシニシヨッカ')
   assert.equal(listed.items[0].after_reading, correction.corrected_reading)
   await rpc('update_profile', first.id, true)
@@ -181,10 +177,6 @@ test('license gate, independent verification, idempotency, releases and invalida
   const output = await rpc<{ row_data: Record<string, unknown> }[]>('release_page', dataset, 'v1', 0)
   assert.equal(output[0].row_data.reading, correction.corrected_reading)
   assert.equal(output[0].row_data.text, undefined)
-  assert.deepEqual((await publicDiff())?.items, [{
-    source_sample_id: output[0].row_data.source_sample_id, source_group_id: 'dialogue-a', task_version: 1,
-    reading: correction.corrected_reading, quality_control_version: output[0].row_data.quality_control_version,
-  }])
   await rpc('release_publish', dataset, 'v1', 'https://huggingface.co/datasets/example/corpus')
   const published = await rpc<{ datasets: { releases: { version: string }[] }[] }>('stats_public')
   assert.equal(published.datasets[0].releases[0].version, 'v1')
@@ -192,7 +184,6 @@ test('license gate, independent verification, idempotency, releases and invalida
   assert.deepEqual(await rpc('disable_contributor', first.id, 'test rollback'), { invalidated: 1, recomputed: 1 })
   assert.equal((await rpc<{ verified: number }>('stats_public')).verified, 0)
   assert.equal((await rpc<{ rows: number }>('release_create', dataset, 'v2', 'diff')).rows, 0)
-  assert.deepEqual((await publicDiff())?.items, [])
   assert.deepEqual(await rpc('release_create', dataset, 'v1', 'diff'), manifest)
   assert.deepEqual(await rpc('release_page', dataset, 'v1', 0), output)
   await assert.rejects(claim(db, first), /CONTRIBUTOR_DISABLED/)
@@ -539,67 +530,34 @@ test('pending publication requires consent and tracks status through adoption', 
   const correction = { verdict: 'incorrect', corrected_reading: 'ジャアニッポンバシニシヨッカ', reason: 'internal' }
   const claimFirst = await claim(db, author)
   assert.equal((await submit(db, author, claimFirst, randomUUID(), resultsFor(claimFirst, correction))).accepted, 1)
-  type Diff = { items: { reading: string; text?: string }[]; pending_items: Record<string, unknown>[] }
-  const diff = () => rpc<Diff>('public_diff', 'synthetic-dialogue', 'local-v1')
-  const part = Math.floor(parseInt(claimFirst.items[0].sample_id.slice(0, 2), 16) / 4)
-  type Readings = { items: { reading: string | null; proposed_readings: string[]; status: string }[] }
-  const readings = () => rpc<Readings>('public_readings', 'synthetic-dialogue', 'local-v1', part)
   const exportPage = () => rpc<{ items: { proposals: string[]; verified_reading: string | null }[] } | null>(
     'reading_export_page', 'synthetic-dialogue', 'local-v1', null)
   assert.equal(await exportPage(), null)
-  assert.equal(await readings(), null)
   await rpc('dataset_policy', dataset, approved)
-  const [privateProposal] = (await readings()).items
   assert.deepEqual((await exportPage())?.items[0].proposals, [])
   assert.equal((await exportPage())?.items[0].verified_reading, null)
-  assert.equal(privateProposal.reading, null)
-  assert.deepEqual(privateProposal.proposed_readings, [])
-  await rpc('dataset_policy', dataset, { ...approved, allow_raw_export: false })
-  assert.deepEqual((await diff()).pending_items, [])
-
   await pg.query(`insert into corpus.pending_correction_publication
     (dataset_revision_id, terms_versions, legacy_contributor_id, legacy_submitted_through)
     values ($1, array['pending-terms'], $2, statement_timestamp())`, [dataset, author.id])
   await pg.query("update corpus.agent_tokens set terms_version = 'pending-terms' where id = $1", [reviewer.token])
-  const before = (await diff()).pending_items
-  const shard = (prefix: string) => rpc<Diff & { shard: string }>('public_diff_shard', 'synthetic-dialogue', 'local-v1', prefix)
-  const prefix = claimFirst.items[0].sample_id[0]
-  assert.deepEqual((await shard(prefix)).pending_items, before)
-  assert.deepEqual((await shard(prefix === '0' ? 'f' : '0')).pending_items, [])
-  assert.equal((await shard(prefix)).shard, prefix)
-  assert.equal(await shard('xx'), null)
-  assert.deepEqual(before, [{ source_sample_id: 'dialogue-a-03', source_group_id: 'dialogue-a', task_version: 1,
-    reading: correction.corrected_reading, quality_control_version: 'reading_review_qc/2', status: 'pending_verification' }])
-  await rpc('dataset_policy', dataset, approved)
-  assert.deepEqual((await diff()).pending_items, [{ ...before[0], text: claimFirst.items[0].input.text }])
   assert.deepEqual((await exportPage())?.items[0].proposals, [correction.corrected_reading])
-  assert.equal((await readings()).items[0].reading, correction.corrected_reading)
-  assert.ok(!Object.hasOwn((await diff()).pending_items[0], 'reason'))
+  assert.doesNotMatch(JSON.stringify(await exportPage()), /internal/)
   const claimSecond = await claim(db, reviewer)
   assert.equal(claimSecond.items[0].sample_id, claimFirst.items[0].sample_id)
   await submit(db, reviewer, claimSecond, randomUUID(), resultsFor(claimSecond, correction))
-  const after = await diff()
-  assert.deepEqual((await shard(prefix)).items, after.items)
   assert.equal((await exportPage())?.items[0].verified_reading, correction.corrected_reading)
-  const [adopted] = (await readings()).items
-  assert.equal(adopted.reading, correction.corrected_reading)
-  assert.equal(adopted.status, 'verified')
-  assert.deepEqual(after.pending_items, [])
-  assert.equal(after.items[0].reading, correction.corrected_reading)
-  assert.equal(after.items[0].text, claimFirst.items[0].input.text)
-  await rpc('dataset_policy', dataset, { ...approved, allow_raw_export: false })
-  assert.equal((await diff()).items[0].text, undefined)
-
+  assert.deepEqual((await exportPage())?.items[0].proposals, [])
   await rpc('dataset_policy', dataset, { ...approved, paused: true, allow_raw_export: false })
+  assert.equal(await exportPage(), null)
   await rpc('import', dataset, [next])
-  await rpc('dataset_policy', dataset, { ...approved, allow_raw_export: false })
+  await rpc('dataset_policy', dataset, approved)
   const unconsented = await claim(db, oldTerms)
   await submit(db, oldTerms, unconsented, randomUUID(), resultsFor(unconsented, correction))
-  assert.deepEqual((await diff()).pending_items, [])
+  assert.deepEqual((await exportPage())?.items.flatMap(item => item.proposals), [])
   await pg.query("update corpus.agent_tokens set terms_version = 'pending-terms' where id = $1", [oldTerms.token])
-  assert.equal((await diff()).pending_items.length, 1)
+  assert.deepEqual((await exportPage())?.items.flatMap(item => item.proposals), [correction.corrected_reading])
   await rpc('disable_contributor', oldTerms.id, 'test invalidation')
-  assert.deepEqual((await diff()).pending_items, [])
+  assert.deepEqual((await exportPage())?.items.flatMap(item => item.proposals), [])
 })
 
 test('existing agreements are backfilled while disagreements remain available for adjudication', async t => {
@@ -732,11 +690,11 @@ test('a third proposal is reviewed by another participant and stays out of verif
     { decision: 'propose', proposal: correctionB, reason: 'private third reason' }))
 
   assert.equal((await claim(db, third)).status, 'no_tasks')
-  const publicDiff = () => rpc<{ items: { reading: string }[]; pending_items: { reading: string }[] }>(
-    'public_diff', 'synthetic-dialogue', 'local-v1')
-  const before = await publicDiff()
-  assert.deepEqual(before.items, [])
-  assert.ok(before.pending_items.some(item => item.reading === correctionB.corrected_reading))
+  const page = () => rpc<{ items: { verified_reading: string | null; proposals: string[] }[] }>(
+    'reading_export_page', 'synthetic-dialogue', 'local-v1', null)
+  const before = await page()
+  assert.equal(before.items[0].verified_reading, null)
+  assert.ok(before.items[0].proposals.includes(correctionB.corrected_reading))
   assert.doesNotMatch(JSON.stringify(before), /private third reason/)
 
   const followup = await claim(db, fourth)
@@ -746,8 +704,8 @@ test('a third proposal is reviewed by another participant and stays out of verif
     { decision: 'propose', proposal: correctionA, reason: 'additional proposal' })), /INVALID_RESULTS/)
   await submit(db, fourth, followup, randomUUID(), resultsFor(followup,
     { decision: 'accept', choices: ['C'], reason: '第三案の読みが妥当' }))
-  assert.equal((await publicDiff()).items[0].reading, correctionB.corrected_reading)
-  assert.deepEqual((await publicDiff()).pending_items, [])
+  assert.equal((await page()).items[0].verified_reading, correctionB.corrected_reading)
+  assert.deepEqual((await page()).items[0].proposals, [])
   assert.equal((await rpc<{ items: { status: string }[] }>('corrections_me', third.id, 0)).items[0].status, 'accepted')
   assert.deepEqual(await rpc('review_queue', dataset, 100, null), [])
 })
@@ -810,7 +768,8 @@ test('dual capability interleaves review and ordinary batches; accepting the ori
     resultsFor(reviewLease, { decision: 'accept', choices: ['A', 'B'], reason: '初期読みも自然' }))
   const { resolution } = await rpc<{ resolution: { state: string; result: unknown } }>('inspect', sample)
   assert.deepEqual({ state: resolution.state, result: resolution.result }, { state: 'verified', result: noChange })
-  assert.deepEqual((await rpc<{ items: unknown[] }>('public_diff', 'synthetic-dialogue', 'local-v1')).items, [])
+  const page = await rpc<{ items: { id: string; verified_reading: string | null }[] }>('reading_export_page', 'synthetic-dialogue', 'local-v1', null)
+  assert.equal(page.items.find(item => item.id === sample)?.verified_reading, null)
 })
 
 test('public stats backfill is resumable and applies new submissions and invalidations exactly once', async t => {
@@ -936,19 +895,18 @@ test('the public corpus includes unchanged readings before and after verificatio
   const first = await participant(db, 'alice', 2)
   const second = await participant(db, 'bob', 2)
   const lease = await claim(db, first)
-  const part = Math.floor(parseInt(lease.items[0].sample_id.slice(0, 2), 16) / 4)
-  type Page = { items: { reading: string | null; initial_reading: string; status: string; verdict: string }[] }
-  const page = () => rpc<Page>('public_readings', 'synthetic-dialogue', 'local-v1', part)
+  type Page = { items: { verified_reading: string | null; initial_reading: string; state: string; verdict: string }[] }
+  const page = () => rpc<Page>('reading_export_page', 'synthetic-dialogue', 'local-v1', null)
   assert.deepEqual((await page()).items, [])
   await submit(db, first, lease, randomUUID(), resultsFor(lease, { verdict: 'correct' }))
   const [item] = (await page()).items
-  assert.equal(item.status, 'checked')
+  assert.equal(item.state, 'provisional')
   assert.equal(item.verdict, 'correct')
-  assert.equal(item.reading, sample.input.reading)
-  assert.equal(item.initial_reading, item.reading)
+  assert.equal(item.initial_reading, sample.input.reading)
+  assert.equal(item.verified_reading, null)
   const review = await claim(db, second)
   await submit(db, second, review, randomUUID(), resultsFor(review, { verdict: 'correct' }))
-  assert.deepEqual((await page()).items, [{ ...item, status: 'verified' }])
+  assert.deepEqual((await page()).items, [{ ...item, state: 'verified' }])
   await rpc('dataset_policy', dataset, { ...approved, allow_raw_export: false })
   assert.equal(await page(), null)
   await pg.exec('set role anon')

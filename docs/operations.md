@@ -73,7 +73,7 @@ Hugging Face へ出す際は、出典・帰属・用途・品質結果を Datase
 
 日本語 Wikipedia は `jawiki/`、RealPersonaChat v1.0.0 は `real-persona-chat/` に格納します。各行には読みの対象文（`text`）とその読み（`reading`）、記事や対話ファイルの固定版リンク（`source_group_id`）が入ります。各ディレクトリの `manifest.json` には全行数、ステータス別の行数、JSONL と Dataset Card の SHA-256 が入ります。両方の出典を確認し、前回から変わった内容と Dataset Card を同じコミットで更新します。
 
-公開ジョブは各出典を文の UUID の上位6ビットで64区間に分け、順に取得します。同じ文の修正案と検証結果は同じリクエストで読み取ります。取得後に変わった判定は次回の更新に反映されます。一部の区間を取得できない場合、その回の公開を中止して前回の版を維持します。
+公開ジョブは各出典を文の UUID 順に、1ページ最大512件ずつ取得します。同じ文の修正案と検証結果は同じリクエストで読み取ります。取得後に変わった判定は次回の更新に反映されます。ページを取得できない場合、その回の公開を中止して前回の版を維持します。
 
 Hugging Face のデータセット設定で Trusted Publisher を作成し、GitHub Actions の `repository`、`branch`、`workflow` を `azooKey/azooKey-agentic-corpus`、`main`、`publish-corrections.yml` に設定します。Actions の手動実行では、修正がまだない場合も Hugging Face との認証を確認します。
 

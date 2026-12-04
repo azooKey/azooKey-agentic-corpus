@@ -11,6 +11,16 @@ const env: Env = {
   API_RATE_LIMIT: { limit: async () => ({ success: true }) },
 }
 
+test('retired dataset export routes return 404 without contacting the database', async t => {
+  const upstream = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 500 }))
+  for (const suffix of ['corrections', 'corrections?shard=a', 'readings?part=0']) {
+    const request = new Request('https://corpus.example.test/api/v1/datasets/jawiki/revision/' + suffix)
+    const response = await worker.fetch(request, { ...env, SUPABASE_URL: 'https://db.example', SUPABASE_SECRET_KEY: 'test' })
+    assert.equal(response.status, 404)
+  }
+  assert.equal(upstream.mock.callCount(), 0)
+})
+
 test('versioned schemas, data normalization, and unconfigured portal', async () => {
   const result = await worker.fetch(new Request('http://localhost/api/v1/task-definitions'), env)
   assert.equal(result.status, 200)

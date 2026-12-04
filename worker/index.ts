@@ -215,25 +215,6 @@ async function route(request: Request, env: Env, headers: Headers, ctx?: WorkerC
     if (!page) throw new ApiError('NOT_FOUND', 404)
     return json(page)
   }
-  const readings = pathname.match(/^\/api\/v1\/datasets\/([a-z0-9-]{1,64})\/([a-zA-Z0-9._-]{1,80})\/readings$/)
-  if (readings && request.method === 'GET') {
-    const part = new URL(request.url).searchParams.get('part')
-    if (!part || !/^\d{1,2}$/.test(part) || Number(part) >= 64) throw new ApiError('INVALID_INPUT', 400)
-    const page = await rpcClient(env)('public_readings', { p_slug: readings[1], p_revision: readings[2], p_part: Number(part) })
-    if (!page) throw new ApiError('NOT_FOUND', 404)
-    return json(page)
-  }
-  const diff = pathname.match(/^\/api\/v1\/datasets\/([a-z0-9-]{1,64})\/([a-zA-Z0-9._-]{1,80})\/corrections$/)
-  if (diff && request.method === 'GET') {
-    const shard = new URL(request.url).searchParams.get('shard')
-    if (shard !== null && !/^[0-9a-f]$/.test(shard)) throw new ApiError('INVALID_INPUT', 400)
-    const params = { p_slug: diff[1], p_revision: diff[2] }
-    const rpc = rpcClient(env)
-    const snapshot = shard === null ? await rpc('public_diff', params)
-      : await rpc('public_diff_shard', { ...params, p_shard: shard })
-    if (!snapshot) throw new ApiError('NOT_FOUND', 404)
-    return json(snapshot)
-  }
   if (['/api/v1/stats/public', '/api/v1/datasets'].includes(pathname) && request.method === 'GET') {
     return publicStats(request, env, pathname.endsWith('/datasets'), ctx)
   }
