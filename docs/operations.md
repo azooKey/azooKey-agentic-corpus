@@ -69,9 +69,9 @@ Hugging Face へ出す際は、出典・帰属・用途・品質結果を Datase
 
 ### 読みの修正差分と検証中の案を定期公開する
 
-`.github/workflows/publish-corrections.yml` は毎時15分ごろに公開対象を確認します。`data.jsonl` は検証・採用済みの修正です。`pending.jsonl` は公開に同意した参加者の検証中の案で、`status` は `pending_verification`（検証待ち）または `under_review`（レビュー中）です。採否が確定した案は最新版の `pending.jsonl` から外れます。以前の版は Hugging Face のコミット履歴から参照できます。
+`.github/workflows/publish-corrections.yml` は毎時15分ごろに公開対象を確認します。出典ごとの `data.jsonl` に、公開に同意した参加者の検証待ち・レビュー中の修正案（`status: "checked"`）と、検証を経て採用された修正（`status: "verified"`）をまとめます。不採用の案は最新版から外れます。以前の版は Hugging Face のコミット履歴から参照できます。
 
-両方の JSONL の各行に、読みの対象文 (`text`) とその読み (`reading`)、記事や対話ファイルの固定版リンク (`source_group_id`) が入ります。`manifest.json` には各 JSONL の件数と SHA-256、Dataset Card の SHA-256 が入ります。日本語 Wikipedia はリポジトリ直下、RealPersonaChat v1.0.0 は `real-persona-chat/` にそれぞれ同名ファイルを置きます。両方の公開対象を確認し、前回から変わった内容と Dataset Card を同じコミットで更新します。検証済みの読みを利用する場合は `data.jsonl` を選びます。
+日本語 Wikipedia は `jawiki/`、RealPersonaChat v1.0.0 は `real-persona-chat/` に格納します。各行には読みの対象文（`text`）とその読み（`reading`）、記事や対話ファイルの固定版リンク（`source_group_id`）が入ります。各ディレクトリの `manifest.json` には全行数、ステータス別の行数、JSONL と Dataset Card の SHA-256 が入ります。両方の出典を確認し、前回から変わった内容と Dataset Card を同じコミットで更新します。
 
 Hugging Face のデータセット設定で Trusted Publisher を作成し、GitHub Actions の `repository`、`branch`、`workflow` を `azooKey/azooKey-agentic-corpus`、`main`、`publish-corrections.yml` に設定します。Actions の手動実行では、修正がまだない場合も Hugging Face との認証を確認します。
 

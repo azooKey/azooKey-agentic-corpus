@@ -42,4 +42,7 @@ jobs:
         if: steps.diff.outputs.changed == 'true'
         env:
           HF_OIDC_RESOURCE: datasets/Miwa-Keita/azooKey-agentic-corpus
-        run: hf upload "$HF_DATASET" "$RUNNER_TEMP/corpus-diff" . --repo-type dataset --commit-message 'Update reading corrections'
+        run: >-
+          hf upload "$HF_DATASET" "$RUNNER_TEMP/corpus-diff" . --repo-type dataset
+          --delete data.jsonl --delete manifest.json --delete pending.jsonl
+          --delete real-persona-chat/pending.jsonl --commit-message 'Update reading corrections'
