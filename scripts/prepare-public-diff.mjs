@@ -45,26 +45,43 @@ async function fetchForPublication(url, headers) {
   }
 }
 
+async function readSource(dataset, revision) {
+  const url = new URL(`/api/v1/datasets/${dataset}/${revision}/corrections`, origin)
+  const items = []
+  const pending_items = []
+  let metadata
+  for (const shard of '0123456789abcdef') {
+    url.searchParams.set('shard', shard)
+    const response = await fetchForPublication(url)
+    if (!response.ok) throw new Error(`${dataset}/${shard}: reading corrections failed (HTTP ${response.status})`)
+    const page = await response.json()
+    if (page.shard !== shard || page.format_version !== 1 || page.dataset !== dataset || page.source_revision !== revision
+      || !Array.isArray(page.items) || !Array.isArray(page.pending_items)) {
+      throw new Error(`${dataset}/${shard}: unexpected correction snapshot format`)
+    }
+    const { name, source_url, license, attribution } = page
+    const current = { name, source_url, license, attribution }
+    if (Object.values(current).some(value => typeof value !== 'string')
+      || (metadata && Object.keys(current).some(key => current[key] !== metadata[key]))) {
+      throw new Error(`${dataset}/${shard}: inconsistent correction snapshot metadata`)
+    }
+    metadata = current
+    for (const item of page.items) items.push(item)
+    for (const item of page.pending_items) pending_items.push(item)
+  }
+  return { ...metadata, items, pending_items }
+}
+
 async function prepareSnapshot({ dataset, revision }) {
   const manifestPath = `${dataset}/manifest.json`
-  const sourceUrl = new URL(`/api/v1/datasets/${dataset}/${revision}/corrections`, origin)
-  const [source, previous] = await Promise.all([
-    fetchForPublication(sourceUrl),
+  const [snapshot, previous] = await Promise.all([
+    readSource(dataset, revision),
     fetchForPublication(`https://huggingface.co/datasets/${repo}/resolve/main/${manifestPath}`, { 'Cache-Control': 'no-cache' }),
   ])
-  if (!source.ok) throw new Error(`${dataset}: reading the correction snapshot failed (HTTP ${source.status})`)
   if (!previous.ok && previous.status !== 404) {
     throw new Error(`${dataset}: reading the published manifest failed (HTTP ${previous.status})`)
   }
-
-  const snapshot = await source.json()
-  const { items, pending_items, name, source_url, license, attribution, format_version } = snapshot
-  if (format_version !== 1 || snapshot.dataset !== dataset || snapshot.source_revision !== revision
-    || !Array.isArray(items) || !Array.isArray(pending_items)
-    || [name, source_url, license, attribution].some(value => typeof value !== 'string')) {
-    throw new Error(`${dataset}: unexpected correction snapshot format`)
-  }
-
+  const { items, pending_items, name, source_url, license, attribution } = snapshot
   const jsonl = encodeRows(items, 'verified') + encodeRows(pending_items, 'checked')
   const manifest = JSON.stringify({
     dataset, name, source_revision: revision, source_url, license, attribution, format_version: 4,

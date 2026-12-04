@@ -76,6 +76,7 @@ test('license gate, independent verification, idempotency, releases and invalida
   await pg.exec('set role anon')
   await assert.rejects(rpc('stats_public'), /permission denied/)
   await assert.rejects(rpc('public_diff', 'synthetic-dialogue', 'local-v1'), /permission denied/)
+  await assert.rejects(rpc('public_diff_shard', 'synthetic-dialogue', 'local-v1', '0'), /permission denied/)
   await assert.rejects(rpc('corrections_me', randomUUID(), 0), /permission denied/)
   await assert.rejects(pg.query('select * from corpus.samples'), /permission denied/)
   await pg.exec('reset role; set role service_role')
@@ -518,6 +519,12 @@ test('pending publication requires consent and tracks status through adoption', 
     values ($1, array['pending-terms'], $2, statement_timestamp())`, [dataset, author.id])
   await pg.query("update corpus.agent_tokens set terms_version = 'pending-terms' where id = $1", [reviewer.token])
   const before = (await diff()).pending_items
+  const shard = (prefix: string) => rpc<Diff & { shard: string }>('public_diff_shard', 'synthetic-dialogue', 'local-v1', prefix)
+  const prefix = claimFirst.items[0].sample_id[0]
+  assert.deepEqual((await shard(prefix)).pending_items, before)
+  assert.deepEqual((await shard(prefix === '0' ? 'f' : '0')).pending_items, [])
+  assert.equal((await shard(prefix)).shard, prefix)
+  assert.equal(await shard('xx'), null)
   assert.deepEqual(before, [{ source_sample_id: 'dialogue-a-03', source_group_id: 'dialogue-a', task_version: 1,
     reading: correction.corrected_reading, quality_control_version: 'reading_review_qc/2', status: 'pending_verification' }])
   await rpc('dataset_policy', dataset, approved)
@@ -527,6 +534,7 @@ test('pending publication requires consent and tracks status through adoption', 
   assert.equal(claimSecond.items[0].sample_id, claimFirst.items[0].sample_id)
   await submit(db, reviewer, claimSecond, randomUUID(), resultsFor(claimSecond, correction))
   const after = await diff()
+  assert.deepEqual((await shard(prefix)).items, after.items)
   assert.deepEqual(after.pending_items, [])
   assert.equal(after.items[0].reading, correction.corrected_reading)
   assert.equal(after.items[0].text, claimFirst.items[0].input.text)

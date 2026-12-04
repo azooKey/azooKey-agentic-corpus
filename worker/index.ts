@@ -207,7 +207,12 @@ async function route(request: Request, env: Env, headers: Headers, ctx?: WorkerC
   }
   const diff = pathname.match(/^\/api\/v1\/datasets\/([a-z0-9-]{1,64})\/([a-zA-Z0-9._-]{1,80})\/corrections$/)
   if (diff && request.method === 'GET') {
-    const snapshot = await rpcClient(env)('public_diff', { p_slug: diff[1], p_revision: diff[2] })
+    const shard = new URL(request.url).searchParams.get('shard')
+    if (shard !== null && !/^[0-9a-f]$/.test(shard)) throw new ApiError('INVALID_INPUT', 400)
+    const params = { p_slug: diff[1], p_revision: diff[2] }
+    const rpc = rpcClient(env)
+    const snapshot = shard === null ? await rpc('public_diff', params)
+      : await rpc('public_diff_shard', { ...params, p_shard: shard })
     if (!snapshot) throw new ApiError('NOT_FOUND', 404)
     return json(snapshot)
   }
