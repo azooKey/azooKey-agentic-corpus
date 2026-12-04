@@ -49,7 +49,6 @@ const activity = computed(() => stats.value?.activity ?? [])
 const chartMaximum = computed(() => Math.max(1, ...activity.value.map(item => item.submitted)))
 const currentBucket = computed(() => activity.value.find(item => item.starts_at === selectedBucket.value)
   ?? activity.value.filter(item => item.submitted > 0).at(-1) ?? activity.value.at(-1))
-const pendingFirstChecks = (counts: Pick<PublicStats, 'total' | 'checked'>) => Math.max(0, counts.total - counts.checked)
 const correctionLabels = { pending: '検証待ち', accepted: '採用済み', not_adopted: '採用なし' } as const
 
 class RequestError extends Error {
@@ -395,10 +394,12 @@ onUnmounted(() => {
         <p v-if="publicFailed" class="note" role="status">集計を取得できませんでした。<button type="button" class="link-button" @click="refreshPublic">再読み込み</button></p>
         <p v-else-if="stats?.stale" class="note" role="status">集計の更新が遅れているため、前回の集計を表示しています。</p>
         <div class="progress-grid">
-          <dl class="pending-count">
-            <dt>初回の読み確認待ち</dt>
-            <dd>{{ stats ? number(pendingFirstChecks(stats)) : '—' }}<span v-if="stats">件</span></dd>
-          </dl>
+          <div class="checked-count">
+            <h3>読みの確認済み件数</h3>
+            <p v-if="stats">{{ number(stats.checked) }} <span>/ {{ number(stats.total) }} 件</span></p>
+            <p v-else>—</p>
+            <progress v-if="stats && stats.total > 0" :value="stats.checked" :max="stats.total" aria-label="読みの確認済み件数"></progress>
+          </div>
           <figure class="activity">
             <figcaption>
               <div><h3>最近の提出</h3><p class="note">過去24時間 · 2時間ごとの集計</p></div>
@@ -558,7 +559,8 @@ onUnmounted(() => {
               <span v-if="dataset.paused" class="note">配布休止中</span>
             </div>
             <p class="note">{{ dataset.license }} · {{ dataset.revision }}</p>
-            <p v-if="!dataset.paused">初回の読み確認待ち {{ number(pendingFirstChecks(dataset)) }} 件</p>
+            <p>確認済み {{ number(dataset.checked) }} / {{ number(dataset.total) }} 件</p>
+            <progress v-if="dataset.total > 0" :value="dataset.checked" :max="dataset.total" :aria-label="dataset.name + ' の確認済み件数'"></progress>
             <a class="text-link" :href="dataset.source_url" rel="noreferrer">配布元</a>
             <ul v-if="dataset.corrections_url || dataset.releases.length" class="releases">
               <li v-if="dataset.corrections_url"><a :href="dataset.corrections_url" rel="noreferrer">修正差分を Hugging Face で見る</a></li>

@@ -77,13 +77,17 @@ rt { font-family: var(--sans); font-size: .41em; font-weight: 650; letter-spacin
 .live-status.is-active::before { background: #298152; }
 .progress-grid { display: grid; grid-template-columns: 1.13fr 1fr; gap: clamp(1.4rem, 4.7vw, 3.2rem); }
 .personal-metrics dt { color: var(--muted); font-size: .875rem; }
-.pending-count dd, .personal-metrics dd, .activity-total { font-variant-numeric: tabular-nums; letter-spacing: -.045em; font-size: clamp(1.7rem, 3.2vw, 2.25rem); font-weight: 620; line-height: 1.2; }
-.pending-count dt { font-weight: 650; }
-.pending-count dd { margin-top: .28rem; font-size: clamp(2.3rem, 5vw, 3.6rem); }
+.checked-count p, .personal-metrics dd, .activity-total { font-variant-numeric: tabular-nums; letter-spacing: -.045em; font-size: clamp(1.7rem, 3.2vw, 2.25rem); font-weight: 620; line-height: 1.2; }
+.checked-count p { margin-top: .28rem; font-size: clamp(2.3rem, 5vw, 3.6rem); }
+.checked-count p span { color: var(--muted); font-size: .48em; white-space: nowrap; }
+progress { display: block; width: 100%; height: .45rem; margin-block: .65rem; border: 0; border-radius: 2px; appearance: none; background: #e8dfe2; }
+progress::-webkit-progress-bar { background: #e8dfe2; border-radius: 2px; }
+progress::-webkit-progress-value { background: var(--accent); border-radius: 2px; }
+progress::-moz-progress-bar { background: var(--accent); border-radius: 2px; }
 .activity { min-width: 0; border-left: 1px solid #e2d6db; padding-left: clamp(1rem, 2vw, 1.9rem); }
 .activity figcaption { display: flex; justify-content: space-between; align-items: flex-start; gap: .5rem; }
 .activity-total { color: var(--accent); white-space: nowrap; }
-.pending-count dd span, .activity-total span { font-size: .9rem; padding-left: .23rem; }
+.activity-total span { font-size: .9rem; padding-left: .23rem; }
 .activity-bars { display: grid; grid-template-columns: repeat(13, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); gap: .15rem; height: 88px; margin-top: .7rem; border-bottom: 1px solid #d9cdd2; background: linear-gradient(to bottom, #e6dce0 1px, transparent 1px) top / 100% 50%; overflow: clip; }
 .activity-bar { position: relative; background: transparent; padding: 0 .18rem; border: none; display: flex; align-items: flex-end; justify-content: center; min-width: 0; min-height: 0; }
 .activity-bar::before, .activity-column { display: block; width: min(calc(100% - .36rem), 1.05rem); border-radius: 2px 2px 0 0; }
