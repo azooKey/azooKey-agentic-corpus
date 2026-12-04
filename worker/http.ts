@@ -70,6 +70,7 @@ export function errorResponse(error: unknown) {
     const seconds = failure.retryAt ? Math.max(1, Math.ceil((failure.retryAt.getTime() - Date.now()) / 1_000)) : 60
     response.headers.set('Retry-After', String(seconds))
   }
+  if (failure.code === 'TASKS_BUSY') response.headers.set('Retry-After', '30')
   return response
 }
 

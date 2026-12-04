@@ -78,7 +78,10 @@ Claim
   sending the request. Keep them until you receive a definitive reply, even if
   your retry limit is reached. Reuse the same request_id and body after a
   transport failure. Generate a new ID only for the next batch. A no_tasks or
-  quota_exhausted status ends the run.
+  quota_exhausted status ends the run. A lease may contain fewer than max_items;
+  process the items you receive. TASKS_BUSY means the bounded draw found no
+  assignable work this time. Keep the same request_id and body, observe the
+  Retry-After delay, and stop after five consecutive TASKS_BUSY responses.
 
 Annotate and submit
   POST /api/v1/tasks/submit

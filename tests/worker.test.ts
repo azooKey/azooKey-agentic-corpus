@@ -59,6 +59,18 @@ test('the API requires a scoped bearer token and returns machine-readable rate e
   assert.equal(limited.headers.get('Retry-After'), '60')
 })
 
+test('a bounded claim miss returns a retry delay', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ status: 'busy' }))
+  const response = await worker.fetch(new Request('http://localhost/api/v1/tasks/claim', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + newAgentToken(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: crypto.randomUUID(), request_id: crypto.randomUUID(), max_items: 20 }),
+  }), { ...env, SUPABASE_URL: 'https://db.example.test', SUPABASE_SECRET_KEY: 'test' })
+  assert.equal(response.status, 503)
+  assert.equal(response.headers.get('Retry-After'), '30')
+  assert.deepEqual(await response.json(), { error: { code: 'TASKS_BUSY', retryable: true } })
+})
+
 test('token issuance errors expose the next eligibility time', async t => {
   const retryAt = new Date(Date.now() + 7_200_000).toISOString()
   t.mock.method(globalThis, 'fetch', async () => Response.json({

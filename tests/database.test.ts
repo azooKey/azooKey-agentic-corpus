@@ -310,6 +310,35 @@ test('numbered draws cover old and new work and find the final item across gaps'
   assert.equal((await claim(db, other, 20)).status, 'no_tasks')
 })
 
+test('bounded claims return partial work, retry on an inconclusive miss, and stop on proven exhaustion', async t => {
+  const db = await database()
+  t.after(() => db.pg.close())
+  const { pg, rpc, dataset } = db
+  const [template] = await fixtureRows()
+  const rows = Array.from({ length: 180 }, (_, i) => ({ ...template, source_id: String(i) }))
+  await rpc('import', dataset, rows.slice(0, 90))
+  await rpc('import', dataset, rows.slice(90))
+  await rpc('dataset_policy', dataset, approved)
+  const person = await participant(db, 'alice', 100)
+  await pg.exec("insert into corpus.task_definitions (task_type, version) values ('future_task', 1)")
+  const incompatible = await participant(db, 'bob', 100, [{ task_type: 'future_task', version: 1 }])
+  // Force the historical slot draw to miss. The open-work index supplies
+  // at most a bounded window even when every item is ineligible for this user.
+  await pg.exec(`create or replace function corpus.draw_claim_ids(review boolean, high_slot bigint, draws integer)
+    returns uuid[] language sql volatile as $$ select '{}'::uuid[] $$`)
+  assert.equal((await claim(db, incompatible, 20)).status, 'busy')
+  const request = randomUUID()
+  await pg.query(`update corpus.work_items set completed_by = $1 where id not in
+    (select id from corpus.work_items order by id limit 3)`, [incompatible.id])
+  const partial = await claim(db, person, 20, request)
+  assert.equal(partial.items.length, 3)
+  assert.equal(partial.remaining_quota, 97)
+  assert.deepEqual(await claim(db, person, 20, request), partial)
+  assert.equal((await claim(db, incompatible, 20)).status, 'no_tasks')
+  assert.equal((await pg.query<{ n: number }>(
+    'select issued_items as n from corpus.agent_tokens where id = $1', [incompatible.token])).rows[0].n, 0)
+})
+
 test('claim can distribute a new version and non-reading input without a lease schema change', async t => {
   const db = await database()
   t.after(() => db.pg.close())
