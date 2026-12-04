@@ -34,11 +34,13 @@ async function fetchForPublication(url, headers) {
   for (let attempt = 0; ; attempt++) {
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(30_000), headers })
-      if (!retryableStatuses.has(response.status) || attempt === retryDelays.length) return response
+      if (!retryableStatuses.has(response.status) || attempt === retryDelays.length) {
+        return { ok: response.ok, status: response.status, text: await response.text() }
+      }
       await response.body?.cancel()
       console.warn(`HTTP ${response.status} while reading ${url}; retrying.`)
     } catch (error) {
-      if (attempt === retryDelays.length) throw error
+      if (attempt === retryDelays.length) throw new Error(`Failed to read ${url}`, { cause: error })
       console.warn(`Failed to read ${url}; retrying.`)
     }
     await wait(retryDelays[attempt])
@@ -54,7 +56,7 @@ async function readSource(dataset, revision) {
     url.searchParams.set('shard', shard)
     const response = await fetchForPublication(url)
     if (!response.ok) throw new Error(`${dataset}/${shard}: reading corrections failed (HTTP ${response.status})`)
-    const page = await response.json()
+    const page = JSON.parse(response.text)
     if (page.shard !== shard || page.format_version !== 1 || page.dataset !== dataset || page.source_revision !== revision
       || !Array.isArray(page.items) || !Array.isArray(page.pending_items)) {
       throw new Error(`${dataset}/${shard}: unexpected correction snapshot format`)
@@ -89,7 +91,7 @@ async function prepareSnapshot({ dataset, revision }) {
     rows: items.length + pending_items.length, status_counts: { checked: pending_items.length, verified: items.length },
     sha256: createHash('sha256').update(jsonl).digest('hex'),
   }, null, 2) + '\n'
-  const changed = !previous.ok || await previous.text() !== manifest
+  const changed = !previous.ok || previous.text !== manifest
   console.log(`${dataset}: ${items.length} accepted corrections, ${pending_items.length} pending proposals; ${changed ? 'upload needed' : 'no upload needed'}.`)
   return { dataset, jsonl, manifest, changed }
 }
