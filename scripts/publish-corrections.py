@@ -40,7 +40,14 @@ def publish_source(policy, archive=None):
             available.discard(slug)
             obsolete.update((data, manifest))
         else:
-            state = json.loads(publisher(slug, directory, *([archive] if archive else [])))
+            try:
+                state = json.loads(publisher(slug, directory, *([archive] if archive else [])))
+            except subprocess.CalledProcessError:
+                # A page request can fail after the initial policy check.
+                latest = json.loads(publisher("--policy", slug))
+                if latest["withdrawn"]:
+                    return publish_source(latest)
+                raise
             if state != policy:
                 raise ValueError("Publication state changed during generation")
             available.add(slug)

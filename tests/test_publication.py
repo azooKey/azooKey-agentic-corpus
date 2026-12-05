@@ -20,12 +20,20 @@ class Publication(unittest.TestCase):
             root = Path(tmp)
             mock = root / "fetch.mjs"
             mock.write_text("""
+              import {existsSync, writeFileSync} from 'node:fs'
               globalThis.fetch = async input => {
                 const [, , , , dataset, revision] = new URL(input).pathname.split('/')
-                const code = Number(dataset === 'jawiki' ? process.env.WIKI : process.env.CHAT)
+                let code = Number(dataset === 'jawiki' ? process.env.WIKI : process.env.CHAT)
+                const marker = process.env.PAGE_FAILURE_MARKER
+                if (marker && new URL(input).searchParams.has('after')) {
+                  writeFileSync(marker, '')
+                  code = Number(process.env.PAGE_FAILURE)
+                } else if (marker && existsSync(marker)) {
+                  code = Number(process.env.POLICY_AFTER_FAILURE)
+                }
                 const meta = {dataset,source_revision:revision,generation:null,evidence_epoch:Number(process.env.EPOCH)}
                 if (code !== 200) return Response.json({...meta,status:'withdrawn'}, {status:code})
-                return Response.json({...meta,next_cursor:null,name:'fixture',source_url:'https://example.org',
+                return Response.json({...meta,next_cursor:marker ? '1' : null,name:'fixture',source_url:'https://example.org',
                   license:'CC0',attribution:'test',items:[{id:'1',source_sample_id:'a',task_version:1,
                   source_group_id:'https://example.org/a',text:'橋',initial_reading:'ハシ',state:'pending',
                   verdict:null,quality_control_version:'1',proposals:meta.evidence_epoch === 1 ? ['バシ'] : []}]})
@@ -83,6 +91,25 @@ class Publication(unittest.TestCase):
                     self.assertEqual(json.loads(data.read_text())["proposed_readings"], [])
                     self.assertIn("real-persona-chat/data.jsonl", (tree / "README.md").read_text())
                     old_data = data.read_bytes()
+                    marker = root / "page-failed"
+                    with patch.dict(os.environ, PAGE_FAILURE_MARKER=str(marker)):
+                        before = api.create_commit.call_count
+                        for code in ("404", "410"):
+                            with patch.dict(os.environ, PAGE_FAILURE=code, POLICY_AFTER_FAILURE="200"):
+                                with self.assertRaises(subprocess.CalledProcessError):
+                                    publish("jawiki")
+                            marker.unlink()
+                            self.assertEqual(api.create_commit.call_count, before)
+                            self.assertEqual(data.read_bytes(), old_data)
+                        with patch.dict(os.environ, PAGE_FAILURE="410", POLICY_AFTER_FAILURE="410"):
+                            publish("jawiki")
+                        self.assertEqual(api.create_commit.call_count, before + 1)
+                        self.assertFalse(data.exists())
+                        self.assertFalse((tree / "jawiki/manifest.json").exists())
+                        self.assertNotIn("jawiki/data.jsonl", (tree / "README.md").read_text())
+                        self.assertTrue((tree / "real-persona-chat/data.jsonl").exists())
+                    publish("jawiki")
+
                     def withdraw_while_uploading(**kw):
                         self.assertTrue(any(op.path_in_repo == "jawiki/data.jsonl" for op in kw["additions"]))
                         os.environ["WIKI"] = "410"

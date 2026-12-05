@@ -48,17 +48,20 @@ def load_inventory(db, path):
     end = None
     for row in rows(path):
         if "inventory_version" in row:
-            if end is not None or row["inventory_version"] != 1:
+            if end is not None or row["inventory_version"] != 2:
                 raise ValueError("Invalid inventory trailer")
             end = row["rows"]
             continue
         sample = row["sample"]
         identity = key(row["dataset"], row["revision"], sample)
+        seen += 1
+        if sample.get("pool") in ("gold", "holdout"):
+            db.execute("insert into evaluation_keys values (?)", (identity,))
+            continue
         if type(row["finished"]) is not bool or row["finished"] != isinstance(row["evidence"], dict):
             raise ValueError("Invalid inventory disposition")
         db.execute("insert into live values (?, ?, ?, ?)",
                    (identity, sample["id"], row["finished"], encode(row)))
-        seen += 1
     if type(end) is not int or end != seen:
         raise ValueError("Incomplete inventory")
 
@@ -139,6 +142,7 @@ def plan(inventory, sources, output, previous, capacity, restore_ids=None):
             db.executescript("""
               create table live (key text primary key, id text unique, finished integer, record text);
               create table archived (key text primary key, id text unique, record text);
+              create table evaluation_keys (key text primary key);
               create table candidates (key text primary key, rank blob, sample text);
             """)
             load_inventory(db, inventory)
@@ -190,6 +194,7 @@ def plan(inventory, sources, output, previous, capacity, restore_ids=None):
                 select key, rank, sample from candidates c
                 where not exists (select 1 from live l where l.key=c.key)
                   and not exists (select 1 from archived a where a.key=c.key)
+                  and not exists (select 1 from evaluation_keys e where e.key=c.key)
                 order by rank,key limit ?)
                 select json_object('dataset',json_extract(key,'$[0]'),
                   'revision',json_extract(key,'$[1]'),'sample',json(sample)) from selected
@@ -276,6 +281,16 @@ def database_script(bundle, stream, rotate):
     for record in records:
         writer.writerow([encode(record)])
     print(r"\.", file=stream)
+    if rotate:
+        # Load only admission identities before taking the lock shared with operator imports.
+        print("create temp table planned_admissions (slug text, revision text, source_id text, "
+              "task_type text, task_version integer) on commit drop;", file=stream)
+        print(r"\copy planned_admissions from stdin with (format csv)", file=stream)
+        for row in rows(bundle / "admit.jsonl"):
+            sample = row["sample"]
+            writer.writerow([row["dataset"], row["revision"], sample["source_id"], sample["task_type"], sample["task_version"]])
+        print(r"\.", file=stream)
+        print("analyze planned_admissions;", file=stream)
     planned = rotate and manifest.get("restore", {}).get("rows", 0) > 0
     if planned:
         print("create temp table planned_restores (record jsonb not null) on commit drop;", file=stream)
@@ -300,6 +315,7 @@ def database_script(bundle, stream, rotate):
         print(r"\if :already_applied", file=stream)
         print(r"\echo Window already applied.", file=stream)
         print(r"\else", file=stream)
+        print((scripts / "check-admissions.sql").read_text(), file=stream)
         print((scripts / "lock-retiring.sql").read_text(), file=stream)
     else:
         print("lock table corpus.contributors, corpus.dataset_revisions, corpus.samples, corpus.work_items, "
@@ -341,7 +357,7 @@ if __name__ == "__main__":
     publication.add_argument("output", type=Path)
     affected = cli.add_parser("affected")
     affected.add_argument("bundle", type=Path)
-    affected.add_argument("contributor")
+    affected.add_argument("contributor", type=uuid.UUID)
     release = cli.add_parser("release-sql")
     release.add_argument("bundle", type=Path)
     release.add_argument("dataset")
@@ -357,7 +373,8 @@ if __name__ == "__main__":
     elif args.command == "affected":
         check(args.bundle)
         for row in rows(args.bundle / "archive.jsonl"):
-            if any(a["contributor_id"] == args.contributor and not a["invalidated_at"] for a in row["evidence"]["annotations"]):
+            if any(not a["invalidated_at"] and uuid.UUID(a["contributor_id"]) == args.contributor
+                   for a in row["evidence"]["annotations"]):
                 print(row["sample"]["id"])
         raise SystemExit(0)
     elif args.command == "publication-input":

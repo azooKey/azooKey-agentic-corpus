@@ -3,6 +3,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -34,7 +35,7 @@ class Windows(unittest.TestCase):
             live = root / "live"
 
             def write_inventory(records):
-                trailer = {"inventory_version": 1, "rows": len(records)}
+                trailer = {"inventory_version": 2, "rows": len(records)}
                 live.write_text("".join(encode(r) + "\n" for r in [*records, trailer]))
 
             write_inventory([inventory(0, True), inventory(1, False)])
@@ -49,10 +50,17 @@ class Windows(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Missing sample"):
                 plan(live, sources, root / "missing", one, 3)
             self.assertFalse((root / "missing").exists())
-            write_inventory([inventory(1, True), *(inventory(i, True) for i in selected)])
+            # The same source list is reused. Reserve every unused source key except
+            # one for evaluation after the first generation, even with spare capacity.
+            remaining = sorted(set(range(2, 8)) - set(selected))
+            evaluations = [{"dataset": "dialogue", "revision": "1",
+                            "sample": dict(source(n), pool=("holdout" if i % 2 else "gold"))}
+                           for i, n in enumerate(remaining[1:])]
+            write_inventory([inventory(1, True), *(inventory(i, True) for i in selected), *evaluations])
             two = root / "second"
             second = plan(live, sources, two, one, 3)
-            self.assertEqual([second[k]["rows"] for k in ("archive", "carry", "admit")], [4, 0, 3])
+            self.assertEqual([second[k]["rows"] for k in ("archive", "carry", "admit")], [4, 0, 1])
+            self.assertEqual([int(r["sample"]["source_id"]) for r in rows(two / "admit.jsonl")], remaining[:1])
             projection = root / "publication"
             publication_input(two, projection)
             header, *published = rows(projection)
@@ -71,6 +79,25 @@ class Windows(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Incomplete inventory"):
                 plan(live, sources, root / "truncated", None, 3)
 
+    def test_affected_accepts_uppercase_contributor_uuid(self):
+        contributor = "aabbccdd-0000-4000-8000-123456789abc"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            records = [inventory(i, True) for i in range(3)]
+            for row in records:
+                row["evidence"]["annotations"][0]["contributor_id"] = contributor
+            records[2]["evidence"]["annotations"][0]["invalidated_at"] = "2026-12-05"
+            (root / "inventory").write_text("".join(encode(r) + "\n" for r in
+                [*records, {"inventory_version": 2, "rows": 3}]))
+            (root / "sources").write_text("[]")
+            bundle = root / "bundle"
+            plan(root / "inventory", root / "sources", bundle, None, 3)
+            command = [sys.executable, str(Path(__file__).with_name("window.py")), "affected", str(bundle)]
+            for value in (contributor, contributor.upper()):
+                self.assertEqual(subprocess.check_output([*command, value], text=True).splitlines(), ["id-0", "id-1"])
+            invalid = subprocess.run([*command, "invalid"], capture_output=True)
+            self.assertNotEqual(invalid.returncode, 0)
+
     def test_restore_reserves_capacity_across_generations(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -83,7 +110,7 @@ class Windows(unittest.TestCase):
             archived["evidence"]["resolution"]["state"] = "verified"
 
             def write_inventory(records):
-                trailer = {"inventory_version":1,"rows":len(records)}
+                trailer = {"inventory_version":2,"rows":len(records)}
                 live.write_text("".join(encode(r) + "\n" for r in [*records, trailer]))
 
             # Archive an old record while the new source is still unavailable.

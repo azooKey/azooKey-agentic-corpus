@@ -1104,6 +1104,22 @@ test('window admission preserves live leases, reserves carryover capacity and is
     assert.deepEqual(await rpc('import', dataset, evaluation, digest),
       { inserted: 1, unchanged: 0 })
   }
+  const records = ((await pg.exec(sql)).at(-1)!.rows as { record: {
+    inventory_version?: number; rows?: number; sample?: { pool: string; source_id: string } } }[]).map(r => r.record)
+  assert.deepEqual(records.find(r => r.inventory_version), { inventory_version: 2, rows: 4 })
+  assert.deepEqual(records.filter(r => r.sample && ['gold','holdout'].includes(r.sample.pool))
+    .map(r => r.sample!.source_id).sort(), ['gold','holdout'])
+  // An operator can register a holdout after inventory but before rotation.
+  await pg.exec('begin')
+  await pg.exec('create temp table planned_admissions(slug text, revision text, source_id text, task_type text, task_version integer)')
+  await pg.query("insert into planned_admissions select slug,revision,'fresh','reading_review',1 from corpus.dataset_revisions where id=$1", [dataset])
+  const checkAdmissions = await readFile('scripts/batches/check-admissions.sql', 'utf8')
+  await pg.exec(await readFile('scripts/batches/lock.sql', 'utf8'))
+  await pg.exec(checkAdmissions)
+  await pg.exec("update planned_admissions set source_id='holdout'")
+  await assert.rejects(pg.exec(checkAdmissions), /IMPORT_CONFLICT/)
+  await pg.exec('rollback')
+  assert.equal((await pg.query<{digest:string}>('select digest from corpus.window_head')).rows[0].digest, digest)
   assert.equal((await pg.query<{remaining:number}>('select remaining from corpus.window_head')).rows[0].remaining, 0)
   await pg.exec('set role anon')
   await assert.rejects(rpc('window_import', digest, dataset, [sample]), /permission denied/)
