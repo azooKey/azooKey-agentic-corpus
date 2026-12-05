@@ -16,6 +16,11 @@ jobs:
   publish:
     if: github.repository == 'azooKey/azooKey-agentic-corpus' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        source: [jawiki, real-persona-chat]
     timeout-minutes: 30
     env:
       CORPUS_PUBLICATION_PROTOCOL: ${{ vars.CORPUS_PUBLICATION_PROTOCOL || 'legacy' }}
@@ -42,36 +47,18 @@ jobs:
           aws --endpoint-url "https://${ACCOUNT}.r2.cloudflarestorage.com" s3 cp \
             "s3://${BUCKET}/publication/${DIGEST}.jsonl" "$RUNNER_TEMP/archive.jsonl"
           echo "$DIGEST  $RUNNER_TEMP/archive.jsonl" | sha256sum --check
-      - name: Check the latest correction snapshots
-        id: diff
+      - name: Publish this source after rechecking its consent
         env:
+          SOURCE: ${{ matrix.source }}
           ARCHIVE_DIGEST: ${{ vars.CORPUS_ARCHIVE_SHA256 }}
-        run: |
-          args=()
-          if [[ -n "$ARCHIVE_DIGEST" ]]; then args+=("$RUNNER_TEMP/archive.jsonl"); fi
-          node scripts/prepare-public-diff.mjs "$CORPUS_ORIGIN" "$HF_DATASET" "$RUNNER_TEMP/corpus-diff" "${args[@]}"
-      - name: Install the Hugging Face CLI
-        if: steps.diff.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
-        run: pipx install 'huggingface_hub==1.19.0'
-      - name: Verify Hugging Face authentication
-        if: github.event_name == 'workflow_dispatch'
-        env:
           HF_OIDC_RESOURCE: datasets/Miwa-Keita/azooKey-agentic-corpus
-        run: hf auth token >/dev/null
-      - name: Upload the changed files
-        if: steps.diff.outputs.changed == 'true'
-        env:
-          HF_OIDC_RESOURCE: datasets/Miwa-Keita/azooKey-agentic-corpus
-          PUBLICATION_STATE: ${{ steps.diff.outputs.state }}
-          WITHDRAWN: ${{ steps.diff.outputs.withdrawn }}
         run: |
-          delete=(data.jsonl manifest.json pending.jsonl real-persona-chat/pending.jsonl)
-          for slug in $WITHDRAWN; do delete+=("$slug/data.jsonl" "$slug/manifest.json"); done
+          python -m venv "$RUNNER_TEMP/hf"
+          source "$RUNNER_TEMP/hf/bin/activate"
+          pip install 'huggingface_hub==1.19.0'
           args=()
-          for path in "${delete[@]}"; do args+=(--delete "$path"); done
-          node scripts/prepare-public-diff.mjs "$CORPUS_ORIGIN" --verify-state "$PUBLICATION_STATE"
-          hf upload "$HF_DATASET" "$RUNNER_TEMP/corpus-diff" . --repo-type dataset \
-            "${args[@]}" --commit-message 'Update reading corrections'
+          if [[ -n "$ARCHIVE_DIGEST" ]]; then args+=(--archive "$RUNNER_TEMP/archive.jsonl"); fi
+          python scripts/publish-corrections.py --source "$SOURCE" "${args[@]}"
 
   withdrawals:
     needs: publish
@@ -94,4 +81,4 @@ jobs:
           python -m venv "$RUNNER_TEMP/hf"
           source "$RUNNER_TEMP/hf/bin/activate"
           pip install 'huggingface_hub==1.19.0'
-          python scripts/publish-withdrawals.py
+          python scripts/publish-corrections.py --withdrawals

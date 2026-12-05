@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { createHash } from 'node:crypto'
-import { appendFile, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 
@@ -14,6 +14,12 @@ const sources = [
   { dataset: 'jawiki', revision: 'local-2025-02-04-v1' },
   { dataset: 'real-persona-chat', revision: 'v1.0.0-28d0b6b-readings-v1' },
 ]
+function sourceBySlug(slug) {
+  const source = sources.find(source => source.dataset === slug)
+  if (!source) throw new Error('Unknown publication source')
+  return source
+}
+
 const card = await readFile(new URL('../docs/huggingface-dataset-card.md', import.meta.url), 'utf8')
 
 
@@ -137,7 +143,8 @@ if (repo === '--available-card') {
 // Recheck immediately before the separate HF upload step, after CLI setup.
 if (repo === '--verify-state') {
   const expected = JSON.parse(output)
-  for (const { dataset, revision } of sources) {
+  const targets = expected.source ? [sourceBySlug(expected.source)] : sources
+  for (const { dataset, revision } of targets) {
     const url = policyUrl({ dataset, revision })
     const response = await fetchForPublication(url)
     const withdrawn = expected.withdrawn.includes(dataset)
@@ -187,7 +194,8 @@ async function* archivedFacts(dataset, revision, covered, revoked) {
 
 async function prepareSnapshot({ dataset, revision }) {
   const destination = join(output, dataset)
-  const previous = await fetchForPublication(`https://huggingface.co/datasets/${repo}/resolve/main/${dataset}/manifest.json`,
+  const ref = process.env.CORPUS_HF_COMMIT ?? 'main'
+  const previous = await fetchForPublication(`https://huggingface.co/datasets/${repo}/resolve/${ref}/${dataset}/manifest.json`,
     { 'Cache-Control': 'no-cache' })
   if (!previous.ok && previous.status !== 404) throw new Error(`${dataset}: manifest returned HTTP ${previous.status}`)
 
@@ -274,7 +282,7 @@ async function prepareSnapshot({ dataset, revision }) {
     ...(archive ? { includes_archive: true, archive_generation: generation, evidence_epoch: evidenceEpoch } : {}),
     rows: counts.checked + counts.verified, status_counts: counts, sha256: digest.digest('hex'),
   }
-  console.log(dataset + ': ' + pages + ' pages, ' + manifest.rows + ' rows')
+  console.error(dataset + ': ' + pages + ' pages, ' + manifest.rows + ' rows')
   return { dataset, destination, previous, manifest }
 }
 
@@ -304,14 +312,20 @@ let changed = false
 await mkdir(output, { recursive: true })
 const staging = await mkdtemp(join(output, '.staging-'))
 const withdrawn = []
+const slug = process.env.CORPUS_PUBLICATION_SOURCE
+const selected = slug ? [sourceBySlug(slug)] : sources
 try {
   const snapshots = []
-  for (const source of sources) {
+  for (const source of selected) {
     const snapshot = await prepareSnapshot(source)
     if (snapshot.withdrawn) withdrawn.push(source.dataset)
     else snapshots.push(snapshot)
   }
-  const currentCard = availableCard(withdrawn)
+  // For a single-source commit the sibling's availability comes from the pinned
+  // HF tree. Its export API may be offline or its files may already be withdrawn.
+  const alreadyPublished = slug ? JSON.parse(process.env.CORPUS_HF_AVAILABLE) : []
+  const unavailable = slug ? sources.filter(s => s.dataset !== slug && !alreadyPublished.includes(s.dataset)) : []
+  const currentCard = availableCard([...withdrawn, ...unavailable.map(s => s.dataset)])
   const cardDigest = createHash('sha256').update(currentCard).digest('hex')
   for (const snapshot of snapshots) {
     if (await finishSnapshot(snapshot, cardDigest)) changed = true
@@ -321,6 +335,4 @@ try {
 } finally {
   await rm(staging, { recursive: true, force: true })
 }
-if (process.env.GITHUB_OUTPUT) {
-  await appendFile(process.env.GITHUB_OUTPUT, `changed=${changed}\nwithdrawn=${withdrawn.join(' ')}\nstate=${JSON.stringify({generation,evidenceEpoch,withdrawn})}\n`)
-}
+console.log(JSON.stringify({ changed, state: { source: slug, generation, evidenceEpoch, withdrawn } }))

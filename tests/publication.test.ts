@@ -68,17 +68,15 @@ test('archive publication masks all live keys and only withdraws an explicitly d
         source_url:'https://example.org',license:'CC0',attribution:'test', coverage:${JSON.stringify(coverage)},
         items:[{...${JSON.stringify(fact)},id:'1',text:'現役',state:'verified'}]})
     }`
-  const status = join(root, 'status')
   const out = join(root, 'public')
   async function run(script: string, dir: string, withArchive = true) {
     return promisify(execFile)(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(script),
-      'scripts/prepare-public-diff.mjs', 'https://corpus.example', 'owner/repo', dir, ...(withArchive ? [archive] : [])],
-    { env: { ...process.env, GITHUB_OUTPUT: status } })
+      'scripts/prepare-public-diff.mjs', 'https://corpus.example', 'owner/repo', dir, ...(withArchive ? [archive] : [])])
   }
-  await run(preload, out)
+  const result = JSON.parse((await run(preload, out)).stdout)
   const output = (await readFile(join(out, 'jawiki/data.jsonl'), 'utf8')).trim().split('\n').map(s => JSON.parse(s))
   assert.deepEqual(output.map(r => [r.source_sample_id, r.text, r.status]), [['1', '現役', 'verified'], ['3', '橋', 'checked']])
-  assert.match(await readFile(status, 'utf8'), /withdrawn=real-persona-chat/)
+  assert.deepEqual(result.state.withdrawn, ['real-persona-chat'])
   assert.doesNotMatch(await readFile(join(out, 'README.md'), 'utf8'), /real-persona-chat\/data\.jsonl/)
   await assert.rejects(run(preload.replace("if (url.searchParams.get('coverage') !== '1')", 'if (false)'), join(root,'unconfigured'), false), /generation/)
   await assert.rejects(run(preload.replaceAll(gen, 'e'.repeat(64)), join(root,'old')), /generation/)
@@ -91,7 +89,6 @@ test('archive publication masks all live keys and only withdraws an explicitly d
 test('daily rollout accepts old pages only before activation and detects consent changes at upload', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'azc-rollout-'))
   t.after(() => rm(dir, { recursive:true, force:true }))
-  const stateFile = join(dir, 'state')
   const mock = `
     globalThis.fetch = async input => {
       const url = new URL(input)
@@ -104,15 +101,14 @@ test('daily rollout accepts old pages only before activation and detects consent
   function run(protocol: string, meta: unknown, args: string[]) {
     return promisify(execFile)(process.execPath, ['--import','data:text/javascript,' + encodeURIComponent(mock),
       'scripts/prepare-public-diff.mjs','https://corpus.example', ...args], { env: {
-      ...process.env, GITHUB_OUTPUT:stateFile, CORPUS_PUBLICATION_PROTOCOL:protocol, META:JSON.stringify(meta) } })
+      ...process.env, CORPUS_PUBLICATION_PROTOCOL:protocol, META:JSON.stringify(meta) } })
   }
-  const state = async () => (await readFile(stateFile,'utf8')).match(/^state=(.*)$/gm)!.at(-1)!.slice(6)
-  await run('legacy', {}, ['owner/repo', join(dir,'legacy')])
-  await run('legacy', {}, ['--verify-state', await state()])
+  const legacy = await run('legacy', {}, ['owner/repo', join(dir,'legacy')])
+  await run('legacy', {}, ['--verify-state', JSON.stringify(JSON.parse(legacy.stdout).state)])
   await assert.rejects(run('window-v1', {}, ['owner/repo',join(dir,'strict')]), /epoch mismatch/)
   await assert.rejects(run('legacy', {generation:null}, ['owner/repo',join(dir,'partial')]), /epoch mismatch/)
-  await run('window-v1', {generation:null,evidence_epoch:8}, ['owner/repo',join(dir,'new')])
-  await assert.rejects(run('window-v1', {generation:null,evidence_epoch:9}, ['--verify-state',await state()]), /changed before upload/)
+  const snapshot = await run('window-v1', {generation:null,evidence_epoch:8}, ['owner/repo',join(dir,'new')])
+  await assert.rejects(run('window-v1', {generation:null,evidence_epoch:9}, ['--verify-state',JSON.stringify(JSON.parse(snapshot.stdout).state)]), /changed before upload/)
 })
 
 test('withdrawal recovery rechecks only positively identified sources', async () => {

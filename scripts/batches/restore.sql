@@ -6,17 +6,28 @@ begin
     then raise exception 'Restore bundle does not match retired history'; end if;
   if not (select full_restore from rotation) and not exists(select from corpus.window_head)
     then raise exception 'Partial restore requires an active window'; end if;
-  if (select count(*) from restore_records) > (select remaining - case when (select full_restore from rotation) then 0 else reserved_admissions end
-      from corpus.window_head where singleton)
-    then raise exception 'WINDOW_FULL'; end if;
-  -- Invalidation advances this row before scanning annotations. Serialize the
-  -- restore with that scan while leaving participant authentication available.
-  perform 1 from corpus.evidence_epoch where singleton for update;
   if exists (
     select from restore_records b left join corpus.dataset_revisions d
       on d.id = (b.record->'sample'->>'dataset_revision_id')::uuid
     where d.slug is distinct from b.record->>'dataset' or d.revision is distinct from b.record->>'revision'
   ) then raise exception 'Archive dataset identity mismatch'; end if;
+  if (select full_restore from rotation) then
+    -- The cumulative archive can still contain samples reopened in this window.
+    -- Keep all live decisions, reviews, and projections for identical samples.
+    if exists (
+      select from restore_records b join corpus.samples s on s.id=(b.record->'sample'->>'id')::uuid
+      where to_jsonb(s) is distinct from b.record->'sample'
+    ) then raise exception 'Restored sample identity mismatch'; end if;
+    delete from restore_records b using corpus.samples s where s.id=(b.record->'sample'->>'id')::uuid;
+  end if;
+  if not (select full_restore and full_clone from rotation) and
+      (select count(*) from restore_records) > (
+        select remaining - case when (select full_restore from rotation) then 0 else reserved_admissions end
+        from corpus.window_head where singleton
+      ) then raise exception 'WINDOW_FULL'; end if;
+  -- Invalidation advances this row before scanning annotations. Serialize the
+  -- restore with that scan while leaving participant authentication available.
+  perform 1 from corpus.evidence_epoch where singleton for update;
   if exists (
     select from restore_records b cross join lateral jsonb_array_elements(b.record->'evidence'->'annotations') a
     left join corpus.submissions sub on sub.id = (a->>'submission_id')::uuid

@@ -19,7 +19,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: python3 -m unittest discover -s scripts/batches
-      - name: Check withdrawal-only Hugging Face commits
+      - name: Check independent Hugging Face updates and withdrawals
         run: |
           python3 -m venv "$RUNNER_TEMP/hf-tests"
           source "$RUNNER_TEMP/hf-tests/bin/activate"

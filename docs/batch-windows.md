@@ -67,7 +67,7 @@ python3 scripts/batches/window.py publication-input private/window-01 private/pu
 
 生成結果の SHA-256 を `DIGEST` として、ファイルを非公開R2バケットの `publication/DIGEST.jsonl` に置きます。GitHub Actions の変数 `CORPUS_R2_ACCOUNT`、`CORPUS_ARCHIVE_BUCKET`、`CORPUS_ARCHIVE_SHA256` と、読み取り用のシークレット `CORPUS_ARCHIVE_ACCESS_KEY`、`CORPUS_ARCHIVE_SECRET_KEY` を使います。Actionsに渡す資格情報の読み取り範囲には公開用ファイルだけを含めてください。運営用アーカイブは別の非公開バケット等に保管します。
 
-ピン留めしたファイルの世代IDをDBの各ページと照合し、アップロード直前にも出典の許可・世代・証拠の無効化状況を再確認します。照合に成功すると、既存の日次ジョブが出典別の `data.jsonl` を生成します。復元済みの文には現役の判定を使い、現役側で判定が無効になった文は公開から外します。出典の取り下げはDBの公開設定変更後に同じジョブを手動実行すると反映されます。明示的な取り下げでは該当ファイルとカードのリンクを外し、別の出典の取得に失敗した場合は、独立したジョブが取り下げ対象を再確認します。明示的な取り下げを再確認できた出典だけを削除し、取得に失敗した出典の既存ファイルは保持します。通常の公開ジョブには取得失敗が記録されます。
+ピン留めしたファイルの世代IDをDBの各ページと照合し、アップロード直前にも出典の許可・世代・証拠の無効化状況を再確認します。日次ジョブは出典ごとに独立して生成と最終照合を行い、該当する `data.jsonl`、マニフェスト、カードを同じコミットで更新します。例えばRealPersonaChatが404でも、Wikipediaで公開同意が取り消された修正候補は次のWikipediaの更新で削除されます。復元済みの文には現役の判定を使い、現役側で判定が無効になった文は公開から外します。出典の取り下げはDBの公開設定変更後に同じジョブを手動実行すると反映されます。明示的な取り下げでは該当ファイルとカードのリンクを外し、別の出典の取得に失敗した場合は、独立したジョブが取り下げ対象を再確認します。明示的な取り下げを再確認できた出典だけを削除し、取得に失敗した出典の既存ファイルは保持します。通常の公開ジョブには取得失敗が記録されます。
 
 ## 運営用リリースを発行する
 
@@ -93,7 +93,14 @@ psql -X -f private/reopen.sql
 npm run ops -- import-window private/window-06
 ```
 
-計画外の部分復元には `restore-sql --samples` または `--round` が使えます。計画済みの新規投入枠を引いた残りが上限です。複製で累積アーカイブ全体を戻す場合は `restore-sql` に選択オプションを付けずに実行します。
+計画外の部分復元には `restore-sql --samples` または `--round` が使えます。計画済みの新規投入枠を引いた残りが上限です。選択オプションを付けない全件復元では、すでに復元済みの文は原文・出典・IDなどの一致を照合し、現在の判定、訂正履歴、貢献集計を保持します。残りの文が空き枠に収まれば、そのまま復元できます。
+
+配布を停止した調査用の複製で、現役枠を超えて全世代の記録を展開する場合は、次の手順を使います。`CLONE_DATABASE_URL` に複製の接続先を指定してください。復元後の複製には現役の世代設定がなくなります。複製には現役分と未復元分を合わせて格納する容量が必要です。
+
+```sh
+python3 scripts/batches/window.py restore-sql private/window-06 private/full-clone.sql --full-clone
+psql -X --dbname="$CLONE_DATABASE_URL" -f private/full-clone.sql
+```
 
 一致判定を訂正する際は `ops inspect` で対象の文と回答を確認し、対象の `sample_id`、`task_type`、`task_version`、`reviewer`、`adjudicate: true`、訂正後の `result` を指定して `npm run ops -- review private/review.json` を実行します。指定した文の現在の回答2件に対して訂正が適用され、次回の公開と新しいリリースに反映されます。参加者のほかの回答はそのまま有効です。
 

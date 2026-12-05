@@ -283,7 +283,9 @@ def archive_round(bundle, original, selection=None):
         raise ValueError("The selected round includes samples outside the current archive")
 
 
-def database_script(bundle, stream, rotate, original=None, selection=None):
+def database_script(bundle, stream, rotate, original=None, selection=None, full_clone=False):
+    if full_clone and (rotate or original or selection):
+        raise ValueError("Full clone requires a complete restore")
     manifest = check(bundle)
     print(r"\set ON_ERROR_STOP on", file=stream)
     print("begin;", file=stream)
@@ -311,7 +313,8 @@ def database_script(bundle, stream, rotate, original=None, selection=None):
     print("create temp table rotation as select '" + digest + "'::text as digest, " + parent_sql +
           "::text as parent, " + str(manifest["capacity"]) + " as capacity, " +
           str(manifest["admit"]["rows"]) + " as admissions, " +
-          ("false" if original or selection else "true") + " as full_restore;", file=stream)
+          ("false" if original or selection else "true") + " as full_restore, " +
+          ("true" if full_clone else "false") + " as full_clone;", file=stream)
     scripts = Path(__file__).parent
     print((scripts / "lock.sql").read_text(), file=stream)
     if rotate:
@@ -355,6 +358,8 @@ if __name__ == "__main__":
         script.add_argument("output", type=Path)
         if name == "restore-sql":
             subset = script.add_mutually_exclusive_group()
+            subset.add_argument("--full-clone", action="store_true",
+                                help="Restore the cumulative archive on an offline clone, beyond the distribution limit")
             subset.add_argument("--round", type=Path, dest="original")
             subset.add_argument("--samples", type=Path, dest="selection")
     publication = cli.add_parser("publication-input")
@@ -385,7 +390,8 @@ if __name__ == "__main__":
         result = publication_input(args.bundle, args.output)
     elif args.command in ("restore-sql", "rotate-sql"):
         with args.output.open("x", encoding="utf8", newline="") as stream:
-            database_script(args.bundle, stream, args.command == "rotate-sql", getattr(args, "original", None), getattr(args, "selection", None))
+            database_script(args.bundle, stream, args.command == "rotate-sql", getattr(args, "original", None),
+                            getattr(args, "selection", None), getattr(args, "full_clone", False))
         result = {"output": str(args.output)}
     else:
         result = check(args.bundle)
