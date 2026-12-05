@@ -1,6 +1,8 @@
 begin;
 set local lock_timeout = '2s';
-lock table corpus.work_items in share row exclusive mode;
+-- Slot registration and cascading deletions serialize here. Completing or
+-- leasing ordinary work need not wait on a table-wide work_items lock.
+lock table corpus.claim_draw_slots in share row exclusive mode;
 -- Deleted work otherwise leaves holes in the random draw range indefinitely.
 -- RESTART (unlike setval) rolls back together with a failed rotation.
 alter sequence corpus.ordinary_draw_number restart with 1;

@@ -163,7 +163,7 @@ async function release(rpc: Rpc, dataset: string, tag: string, mode: string, des
     if (bundle) {
       const script = join(staging, 'stage-release.sql')
       const generator = fileURLToPath(new URL('./batches/window.py', import.meta.url))
-      await promisify(execFile)('python3', [generator, 'release-sql', bundle, dataset, script])
+      await promisify(execFile)('python3', [generator, 'release-sql', bundle, dataset, mode, script])
       await promisify(execFile)('psql', ['-Xq', '-v', 'dataset=' + dataset, '-v', 'version=' + tag,
         '-v', 'mode=' + mode, '-f', script])
       await rm(script)

@@ -1,6 +1,6 @@
 -- The operator stages only this dataset's verified, usable readings in a
 -- transaction-local table. No archive cache is added to the live database.
-create function corpus.archived_release_candidates(p_dataset uuid)
+create function corpus.archived_release_candidates(p_dataset uuid,p_mode text)
 returns table(id uuid,source_id text,source_group_id text,task_type text,task_version integer,
   input jsonb,result jsonb,qc_version text)
 language plpgsql stable set search_path = pg_catalog as $$
@@ -12,7 +12,7 @@ begin
     return;
   end if;
   if to_regclass('pg_temp.release_archive_header') is null then perform corpus.fail('RELEASE_ARCHIVE_REQUIRED'); end if;
-  if not exists(select from pg_temp.release_archive_header h where h.digest=generation and h.dataset=p_dataset)
+  if not exists(select from pg_temp.release_archive_header h where h.digest=generation and h.dataset=p_dataset and h.mode=p_mode)
     then perform corpus.fail('STALE_WINDOW'); end if;
   return query select a.id,a.source_id,a.source_group_id,a.task_type,a.task_version,a.input,a.result,a.qc_version
     from pg_temp.release_archive_rows a
@@ -53,7 +53,7 @@ begin
     from corpus.samples s join corpus.resolutions r on r.sample_id=s.id
     where s.dataset_revision_id=d.id and r.state='verified' and s.task_type='reading_review'
     union all
-    select * from corpus.archived_release_candidates(d.id)
+    select * from corpus.archived_release_candidates(d.id,p_mode)
   )
   select d.id, p_version, row_number() over (order by s.source_id collate "C", s.task_type, s.task_version)::int,
     jsonb_strip_nulls(jsonb_build_object('sample_id', s.id, 'source_dataset', d.slug,

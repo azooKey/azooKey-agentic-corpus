@@ -221,7 +221,7 @@ async function prepareSnapshot({ dataset, revision }) {
   const manifest = {
     dataset, name: metadata.name, source_revision: revision, source_url: metadata.source_url,
     license: metadata.license, attribution: metadata.attribution, format_version: 5,
-    ...(archive ? { includes_archive: true } : {}),
+    ...(archive ? { includes_archive: true, archive_generation: generation, evidence_epoch: evidenceEpoch } : {}),
     rows: counts.checked + counts.verified, status_counts: counts, sha256: digest.digest('hex'),
   }
   console.log(dataset + ': ' + pages + ' pages, ' + manifest.rows + ' rows')

@@ -4,6 +4,8 @@ do $$
 begin
   if exists(select from corpus.window_head where digest <> (select digest from rotation))
     then raise exception 'Restore bundle does not match retired history'; end if;
+  if not (select full_restore from rotation) and not exists(select from corpus.window_head)
+    then raise exception 'Partial restore requires an active window'; end if;
   if (select count(*) from restore_records) > (select remaining from corpus.window_head where singleton)
     then raise exception 'WINDOW_FULL'; end if;
   if exists (

@@ -170,7 +170,9 @@ def plan(inventory, sources, output, previous, capacity):
                 "select record from archived order by key"))
             manifest["carry"] = write_lines(staging / "carry.jsonl", db.execute(
                 "select record from live where not finished order by key"))
-            room = max(0, capacity - manifest["carry"]["rows"])
+            room = capacity - manifest["carry"]["rows"]
+            if room < 0:
+                raise ValueError("Carryover exceeds window capacity")
             selected = db.execute("""with selected as (
                 select key, rank, sample from candidates c
                 where not exists (select 1 from live l where l.key=c.key)
@@ -223,13 +225,13 @@ def publication_input(bundle, output):
     return {"sha256": fingerprint(output)}
 
 
-def release_sql(bundle, dataset, stream):
+def release_sql(bundle, dataset, mode, stream):
     check(bundle)
     digest = fingerprint(bundle / "manifest.json")
     print(r"\set ON_ERROR_STOP on", file=stream)
     print("begin;", file=stream)
     print("create temp table release_archive_header on commit drop as select '" + digest +
-          "'::text digest, :'dataset'::uuid dataset;", file=stream)
+          "'::text digest, :'dataset'::uuid dataset, '" + mode + "'::text as mode;", file=stream)
     print("create temp table release_archive_rows (id uuid primary key,source_id text,source_group_id text,"
           "task_type text,task_version integer,input jsonb,result jsonb,qc_version text,owners uuid[],"
           "unique(source_id,task_type,task_version)) on commit drop;", file=stream)
@@ -239,9 +241,10 @@ def release_sql(bundle, dataset, stream):
         sample = row["sample"]
         resolution = row["evidence"]["resolution"]
         if (sample["dataset_revision_id"] == dataset and sample["task_type"] == "reading_review" and
-                resolution["state"] == "verified" and resolution["result"]["verdict"] in ("correct", "incorrect")):
+                resolution["state"] == "verified" and resolution["result"]["verdict"] in ("correct", "incorrect") and
+                (mode != "diff" or resolution["result"]["verdict"] == "incorrect")):
             writer.writerow([sample["id"], sample["source_id"], sample["source_group_id"], sample["task_type"],
-                             sample["task_version"], encode(sample["input"]), encode(resolution["result"]),
+                             sample["task_version"], encode({} if mode == "diff" else sample["input"]), encode(resolution["result"]),
                              resolution["qc_version"], "{" + ",".join(evidence_owners(row)) + "}"])
     print(r"\.", file=stream)
     print("select public.corpus_release_create(:'dataset'::uuid, :'version', :'mode');", file=stream)
@@ -335,13 +338,14 @@ if __name__ == "__main__":
     release = cli.add_parser("release-sql")
     release.add_argument("bundle", type=Path)
     release.add_argument("dataset")
+    release.add_argument("mode", choices=["training","corpus","diff"])
     release.add_argument("output", type=Path)
     args = parser.parse_args()
     if args.command == "plan":
         result = plan(args.inventory, args.sources, args.output, args.previous, args.capacity)
     elif args.command == "release-sql":
         with args.output.open("x", encoding="utf8", newline="") as stream:
-            release_sql(args.bundle, args.dataset, stream)
+            release_sql(args.bundle, args.dataset, args.mode, stream)
         result = {"output": str(args.output)}
     elif args.command == "affected":
         check(args.bundle)

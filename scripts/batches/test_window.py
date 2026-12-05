@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -51,7 +52,11 @@ class Windows(unittest.TestCase):
             self.assertEqual([second[k]["rows"] for k in ("archive", "carry", "admit")], [4, 0, 3])
             projection = root / "publication"
             publication_input(two, projection)
-            self.assertEqual(len(list(rows(projection))), 5)
+            header, *published = rows(projection)
+            digest = hashlib.sha256((two / "manifest.json").read_bytes()).hexdigest()
+            self.assertEqual(header, {"generation": digest})
+            self.assertEqual(len(published), 4)
+            self.assertEqual(published[0]["owners"], [hashlib.sha256((digest + ":owner").encode()).hexdigest()])
             self.assertNotIn("private-terms", projection.read_text())
             self.assertEqual({r["fact"]["verdict"] for r in rows(projection) if "fact" in r}, {"correct"})
 

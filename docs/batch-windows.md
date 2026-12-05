@@ -28,7 +28,7 @@ python3 scripts/batches/window.py verify private/window-01
 | ファイル | 内容 |
 | --- | --- |
 | `carry.jsonl` | 現在のDBに残す通常文。未着手、有効な貸出、検証・再判定待ち、集計待ちを含む |
-| `admit.jsonl` | 今回追加できる文。持ち越しが上限以上なら0件 |
+| `admit.jsonl` | 今回追加できる文。持ち越しが上限と同数なら0件。上限を超える計画は停止 |
 | `retire.jsonl` | 今回退避する文と、その文の提出・同意版・判定・貢献集計の記録 |
 | `archive.jsonl` | 過去の回を含む累積退避記録。文IDと各記録の関連を保持 |
 | `manifest.json` | 各ファイルの件数・SHA-256、容量、前の世代のマニフェストのSHA-256 |

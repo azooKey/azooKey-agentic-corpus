@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import test from 'node:test'
 import { PGlite } from '@electric-sql/pglite'
@@ -975,7 +975,7 @@ test('batch inventory carries unfinished work and restores published readings an
   await pg.exec('savepoint absent_header')
   await assert.rejects(rpc('release_create', dataset, 'missing', 'training'), /RELEASE_ARCHIVE_REQUIRED/)
   await pg.exec('rollback to absent_header')
-  await pg.query("create temp table release_archive_header as select repeat('1',64) digest, $1::uuid dataset", [dataset])
+  await pg.query("create temp table release_archive_header as select repeat('1',64) digest, $1::uuid dataset,'training'::text mode", [dataset])
   await pg.exec(`create temp table release_archive_rows as select
     (record->'sample'->>'id')::uuid id,record->'sample'->>'source_id' source_id,
     record->'sample'->>'source_group_id' source_group_id, 'reading_review'::text task_type,1 task_version,
@@ -984,21 +984,28 @@ test('batch inventory carries unfinished work and restores published readings an
     array(select (a->>'contributor_id')::uuid from jsonb_array_elements(record->'evidence'->'annotations') a) owners
     from restore_records`)
   for (const mode of original.keys()) {
+    await pg.query('update release_archive_header set mode=$1', [mode])
     const version = 'after-' + mode
     assert.equal((await rpc<{rows: number}>('release_create', dataset, version, mode)).rows, 1)
     assert.deepEqual(await rpc('release_page', dataset, version, 0), original.get(mode))
   }
+  await pg.exec('savepoint partial_restore')
+  await pg.exec("update rotation set full_restore=false; update release_archive_header set mode='training'")
+  await pg.exec(await readFile('scripts/batches/restore.sql', 'utf8'))
+  assert.equal((await rpc<{rows: number}>('release_create', dataset, 'overlap', 'training')).rows, 1)
+  await pg.exec('rollback to partial_restore')
   await pg.exec('savepoint restore_full')
   await pg.exec('update rotation set full_restore=false; update corpus.window_head set remaining=0')
   await assert.rejects(pg.exec(await readFile('scripts/batches/restore.sql','utf8')), /WINDOW_FULL/)
   await pg.exec('rollback to restore_full')
   await pg.exec('savepoint disabled_cold')
+  await pg.exec("update release_archive_header set mode='training'")
   await rpc('disable_contributor', b.id, 'fixture invalidation')
   assert.equal((await rpc<{rows: number}>('release_create', dataset, 'revoked', 'training')).rows, 0)
   const revoked = await rpc<{revoked:string[]; generation: string; evidence_epoch: number}>(
     'reading_export_page','synthetic-dialogue','local-v1',null,true,true)
   assert.equal(revoked.generation, '1'.repeat(64))
-  assert.equal(revoked.revoked.length, 1)
+  assert.deepEqual(revoked.revoked, [createHash('sha256').update('1'.repeat(64) + ':' + b.id).digest('hex')])
   assert.equal(revoked.evidence_epoch, 1)
   await pg.exec(await readFile('scripts/batches/restore.sql','utf8'))
   assert.equal((await pg.query<{state:string}>("select state from corpus.resolutions")).rows[0].state, 'pending')
