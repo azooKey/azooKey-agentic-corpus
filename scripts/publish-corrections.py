@@ -53,13 +53,18 @@ def publish_source(policy, archive=None):
         if not matches("README.md", card):
             additions.append(CommitOperationAdd(path_in_repo="README.md", path_or_fileobj=card))
         operations = [CommitOperationDelete(path_in_repo=p) for p in sorted(files & obsolete)] + additions
-        if not operations:
-            return
         # Reuse the uploaded operations so create_commit only publishes their references.
         if additions:
             api.preupload_lfs_files(repo_id=repo, repo_type="dataset", additions=additions, free_memory=False)
-        if json.loads(publisher("--policy", slug)) != policy:
+        latest = json.loads(publisher("--policy", slug))
+        if not policy["withdrawn"] and latest["withdrawn"]:
+            # Discard staged additions and use the normal withdrawal path. It reads
+            # a fresh HF parent and rechecks the withdrawal before deleting anything.
+            return publish_source(latest)
+        if latest != policy:
             raise ValueError("Publication state changed before commit")
+        if not operations:
+            return
         api.create_commit(repo_id=repo, repo_type="dataset", parent_commit=head, operations=operations,
                           commit_message=f"Update {slug} reading corrections")
 

@@ -82,6 +82,29 @@ class Publication(unittest.TestCase):
                     publish("jawiki")
                     self.assertEqual(json.loads(data.read_text())["proposed_readings"], [])
                     self.assertIn("real-persona-chat/data.jsonl", (tree / "README.md").read_text())
+                    old_data = data.read_bytes()
+                    def withdraw_while_uploading(**kw):
+                        self.assertTrue(any(op.path_in_repo == "jawiki/data.jsonl" for op in kw["additions"]))
+                        os.environ["WIKI"] = "410"
+                        api.preupload_lfs_files.side_effect = None
+
+                    # A changed source would produce a different snapshot. Withdraw it
+                    # during transfer and then reinstate it during deletion preparation.
+                    with patch.dict(os.environ, EPOCH="1"):
+                        def change_twice(**kw):
+                            withdraw_while_uploading(**kw)
+                            api.preupload_lfs_files.side_effect = lambda **kwargs: os.environ.update(WIKI="200")
+                        api.preupload_lfs_files.side_effect = change_twice
+                        with self.assertRaisesRegex(ValueError, "before commit"):
+                            publish("jawiki")
+                        self.assertEqual(data.read_bytes(), old_data)
+                        self.assertEqual(os.environ["WIKI"], "200")
+                        before = api.create_commit.call_count
+                        api.preupload_lfs_files.side_effect = withdraw_while_uploading
+                        publish("jawiki")
+                        self.assertEqual(api.create_commit.call_count, before + 1)
+                        self.assertFalse(data.exists())
+                        self.assertFalse((tree / "jawiki/manifest.json").exists())
                     with patch.dict(os.environ, WIKI="410"):
                         publish("jawiki", str(root / "unavailable-archive"))
                     self.assertFalse(data.exists())

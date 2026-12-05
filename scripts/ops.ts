@@ -138,7 +138,7 @@ async function importSamples(rpc: Rpc, dataset: string, path: string, window?: {
 // instead of retaining a permanent index of every retired sample in Supabase.
 async function importEvaluation(rpc: Rpc, dataset: string, path: string, directory: string) {
   const manifest = await readFile(join(directory, 'manifest.json'))
-  const expectedHash = z.string().regex(/^[a-f0-9]{64}$/).parse(JSON.parse(manifest.toString()).archive.sha256)
+  const sections = JSON.parse(manifest.toString('utf8'))
   const digest = createHash('sha256').update(manifest).digest('hex')
   const samples = []
   const key = (id: string, task: string, version: number) => JSON.stringify([id, task, version])
@@ -150,20 +150,29 @@ async function importEvaluation(rpc: Rpc, dataset: string, path: string, directo
     requested.add(key(sample.source_id, sample.task_type, sample.task_version))
     samples.push(sample)
   }
-  const archive = createReadStream(join(directory, 'archive.jsonl'))
-  const hash = createHash('sha256')
-  archive.on('data', chunk => hash.update(chunk))
-  try {
-    for await (const line of createInterface({ input: archive, crlfDelay: Infinity })) {
-      const { sample } = JSON.parse(line)
-      if (sample.dataset_revision_id === datasetId && requested.has(key(sample.source_id, sample.task_type, sample.task_version))) {
-        throw new Error('IMPORT_CONFLICT: ' + sample.source_id)
+  // Both bundle files identify sources by slug and revision; admit rows have no DB UUID yet.
+  const datasets = await rpc<{ id: string; slug: string; revision: string }[]>('dataset_list')
+  const revision = datasets.find(entry => entry.id === datasetId)
+  if (!revision) throw new Error('Unknown dataset revision: ' + dataset)
+  for (const section of ['archive', 'admit']) {
+    const expectedHash = z.string().regex(/^[a-f0-9]{64}$/).parse(sections[section].sha256)
+    const stream = createReadStream(join(directory, section + '.jsonl'))
+    const hash = createHash('sha256')
+    stream.on('data', chunk => hash.update(chunk))
+    try {
+      for await (const line of createInterface({ input: stream, crlfDelay: Infinity })) {
+        const row = JSON.parse(line)
+        if (row.dataset !== revision.slug || row.revision !== revision.revision) continue
+        const { sample } = row
+        if (requested.has(key(sample.source_id, sample.task_type, sample.task_version))) {
+          throw new Error('IMPORT_CONFLICT: ' + sample.source_id)
+        }
       }
+    } finally {
+      stream.destroy()
     }
-  } finally {
-    archive.destroy()
+    if (hash.digest('hex') !== expectedHash) throw new Error(section + ' checksum mismatch')
   }
-  if (hash.digest('hex') !== expectedHash) throw new Error('Archive checksum mismatch')
   const totals = { inserted: 0, unchanged: 0 }
   for (let i = 0; i < samples.length; i += 100) {
     const batch = await rpc<typeof totals>('import', {

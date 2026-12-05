@@ -100,12 +100,18 @@ class Windows(unittest.TestCase):
             self.assertEqual(release(dataset), release(dataset.upper()))
             # The evaluation importer checks the cold archive before sending a batch.
             evaluation = root / "evaluation.jsonl"
-            def eval_import(source_number):
+            other_dataset = "bbbbbbbb-0000-4000-8000-123456789abc"
+            def eval_import(source_number, bundle=first, dataset_id=dataset):
                 record = dict(source(source_number), pool="holdout", gold_results=[{"verdict":"correct"}])
                 evaluation.write_text(encode(record) + "\n")
                 mock = root / "evaluation.mjs"
                 mock.write_text("""
                   globalThis.fetch = async (input, init) => {
+                    if (new URL(input).pathname.endsWith('/corpus_dataset_list'))
+                      return Response.json([
+                        {id:process.env.DATASET,slug:'dialogue',revision:'1'},
+                        {id:process.env.OTHER_DATASET,slug:'another-source',revision:'1'},
+                      ])
                     const params = JSON.parse(init.body)
                     if (!new URL(input).pathname.endsWith('/corpus_import') ||
                         params.p_window !== process.env.DIGEST) throw Error('unexpected import')
@@ -114,9 +120,10 @@ class Windows(unittest.TestCase):
                 """)
                 return subprocess.run(
                     ["node", "--import", str(mock), "--import", "tsx", "scripts/ops.ts", "import",
-                     dataset.upper(), str(evaluation), str(first)], capture_output=True, text=True,
+                     dataset_id.upper(), str(evaluation), str(bundle)], capture_output=True, text=True,
                     env={**os.environ, "SUPABASE_URL":"https://example.invalid", "SUPABASE_SECRET_KEY":"fixture",
-                         "DIGEST":hashlib.sha256((first / "manifest.json").read_bytes()).hexdigest()})
+                         "DATASET":dataset, "OTHER_DATASET":other_dataset,
+                         "DIGEST":hashlib.sha256((bundle / "manifest.json").read_bytes()).hexdigest()})
             collision = eval_import(1)
             self.assertNotEqual(collision.returncode, 0)
             self.assertIn("IMPORT_CONFLICT", collision.stderr)
@@ -129,6 +136,20 @@ class Windows(unittest.TestCase):
                 second = root / f"two-{capacity}"
                 m = plan(live, sources, second, first, capacity, ids)
                 self.assertEqual((m["restore"]["rows"], m["admit"]["rows"]), (1, capacity-1))
+                if capacity == 2:
+                    # The next ordinary sample isn't live until import-window runs.
+                    collision = eval_import(2, second)
+                    self.assertNotEqual(collision.returncode, 0)
+                    self.assertIn("IMPORT_CONFLICT", collision.stderr)
+                    other = eval_import(2, second, other_dataset)
+                    self.assertEqual(other.returncode, 0, other.stderr)
+                    admit = second / "admit.jsonl"
+                    original = admit.read_bytes()
+                    admit.write_bytes(b"")
+                    damaged = eval_import(2, second)
+                    self.assertNotEqual(damaged.returncode, 0)
+                    self.assertIn("checksum", damaged.stderr)
+                    admit.write_bytes(original)
                 # Exercise the operator entry point using the actual v2 manifest.
                 mock = root / "operator.mjs"
                 mock.write_text("""
