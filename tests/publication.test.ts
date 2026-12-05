@@ -43,3 +43,40 @@ test('both source folders publish checked and verified rows and drain the manife
     assert.equal(manifest.sha256, createHash('sha256').update(raw).digest('hex'))
   }
 })
+
+test('archive publication masks all live keys and only withdraws an explicitly disabled source', async t => {
+  const { writeFile } = await import('node:fs/promises')
+  const root = await mkdtemp(join(tmpdir(), 'azc-archive-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const fact = { source_sample_id: '1', source_group_id: 'https://example.org/ref', task_version: 1,
+    text: '橋', initial_reading: 'ハシ', verdict: 'correct', state: 'provisional', quality_control_version: '1', proposals: [] }
+  const archive = join(root, 'archive.jsonl')
+  await writeFile(archive, ['1', '2', '3'].map(id => JSON.stringify({ dataset: 'jawiki',
+    revision: 'local-2025-02-04-v1', fact: { ...fact, source_sample_id: id } })).join('\n') + '\n')
+  const coverage = ['1', '2'].map(id => createHash('sha256').update('1:' + id).digest('hex'))
+  const preload = `
+    globalThis.fetch = async input => {
+      const url = new URL(input)
+      if (url.hostname === 'huggingface.co') return Response.json({})
+      const [, , , , dataset, revision] = url.pathname.split('/')
+      if (url.searchParams.get('coverage') !== '1') throw Error('missing coverage request')
+      if (dataset === 'real-persona-chat') return Response.json(
+        {status:'withdrawn', dataset, source_revision:revision}, {status:410})
+      return Response.json({dataset, source_revision:revision, next_cursor:null, name:'wiki',
+        source_url:'https://example.org',license:'CC0',attribution:'test', coverage:${JSON.stringify(coverage)},
+        items:[{...${JSON.stringify(fact)},id:'1',text:'現役',state:'verified'}]})
+    }`
+  const status = join(root, 'status')
+  const out = join(root, 'public')
+  async function run(script: string, dir: string) {
+    return promisify(execFile)(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(script),
+      'scripts/prepare-public-diff.mjs', 'https://corpus.example', 'owner/repo', dir, archive],
+    { env: { ...process.env, GITHUB_OUTPUT: status } })
+  }
+  await run(preload, out)
+  const output = (await readFile(join(out, 'jawiki/data.jsonl'), 'utf8')).trim().split('\n').map(s => JSON.parse(s))
+  assert.deepEqual(output.map(r => [r.source_sample_id, r.text, r.status]), [['1', '現役', 'verified'], ['3', '橋', 'checked']])
+  assert.match(await readFile(status, 'utf8'), /withdrawn=real-persona-chat/)
+  assert.doesNotMatch(await readFile(join(out, 'README.md'), 'utf8'), /real-persona-chat\/data\.jsonl/)
+  await assert.rejects(run(preload.replace('status:410', 'status:404'), join(root, 'error')), /HTTP 404/)
+})

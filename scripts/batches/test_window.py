@@ -1,0 +1,63 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from window import check, encode, plan, publication_input, rows
+
+
+def source(n):
+    return {"source_id": str(n), "task_type": "reading_review", "task_version": 1,
+            "source_group_id": "https://example.org/source",
+            "input": {"text": "例", "reading": "レイ"}}
+
+
+def inventory(n, finished):
+    sample = dict(source(n), id=f"id-{n}", input_hash=f"hash-{n}")
+    return {"dataset": "dialogue", "revision": "1", "sample": sample, "finished": finished,
+            "evidence": {"resolution": {"state": "provisional", "qc_version": "1",
+                                        "result": {"verdict": "correct"}},
+                         "annotations": [{"terms_version": "private-terms"}]} if finished else None}
+
+
+class Windows(unittest.TestCase):
+    def test_rotation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sources = root / "sources.json"
+            sources.write_text(encode([{"dataset": "dialogue", "revision": "1", "path": "candidates"}]))
+            (root / "candidates").write_text("".join(encode(source(n)) + "\n" for n in range(8)))
+            live = root / "live"
+
+            def write_inventory(records):
+                trailer = {"inventory_version": 1, "rows": len(records)}
+                live.write_text("".join(encode(r) + "\n" for r in [*records, trailer]))
+
+            write_inventory([inventory(0, True), inventory(1, False)])
+            one = root / "first"
+            first = plan(live, sources, one, None, 3)
+            self.assertEqual([first[k]["rows"] for k in ("archive", "carry", "admit")], [1, 1, 2])
+            self.assertEqual(plan(live, sources, root / "repeat", None, 3), first)
+            selected = [int(r["sample"]["source_id"]) for r in rows(one / "admit.jsonl")]
+            self.assertTrue(set(selected).isdisjoint([0, 1]))
+            self.assertEqual(plan(live, sources, root / "full", None, 1)["admit"]["rows"], 0)
+            with self.assertRaisesRegex(ValueError, "Missing sample"):
+                plan(live, sources, root / "missing", one, 3)
+            self.assertFalse((root / "missing").exists())
+            write_inventory([inventory(1, True), *(inventory(i, True) for i in selected)])
+            two = root / "second"
+            second = plan(live, sources, two, one, 3)
+            self.assertEqual([second[k]["rows"] for k in ("archive", "carry", "admit")], [4, 0, 3])
+            projection = root / "publication"
+            publication_input(two, projection)
+            self.assertEqual(len(list(rows(projection))), 4)
+            self.assertNotIn("private-terms", projection.read_text())
+            self.assertEqual({r["fact"]["verdict"] for r in rows(projection)}, {"correct"})
+
+            with (two / "archive.jsonl").open("a") as f:
+                f.write("{}\n")
+            with self.assertRaisesRegex(ValueError, "verification failed"):
+                check(two)
+            live.write_text("")
+            with self.assertRaisesRegex(ValueError, "Incomplete inventory"):
+                plan(live, sources, root / "truncated", None, 3)

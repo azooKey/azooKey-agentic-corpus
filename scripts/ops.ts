@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile, appendFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
@@ -48,6 +49,7 @@ const usage = `Usage: npm run ops -- <command>
   register <dataset.json>
   policy <dataset-uuid> <policy.json>
   import <dataset-uuid> <samples.jsonl>
+  import-window <bundle-directory>
   queue <dataset-uuid> [after-sample-uuid]
   task-settings <task-type> <version> <settings.json>
   inspect <sample-uuid>
@@ -107,13 +109,16 @@ function requireTask(taskType: string, version: number) {
   return task
 }
 
-async function importSamples(rpc: Rpc, dataset: string, path: string) {
+async function importSamples(rpc: Rpc, dataset: string, path: string, window?: {
+  digest: string; revisions: Map<string, string>
+}) {
   let inserted = 0
   let unchanged = 0
   let batch: unknown[] = []
   async function flush() {
     if (!batch.length) return
-    const result = await rpc<{ inserted: number; unchanged: number }>('import', {
+    const result = await rpc<{ inserted: number; unchanged: number }>(window ? 'window_import' : 'import', {
+      ...(window ? { p_digest: window.digest } : {}),
       p_dataset: dataset, p_samples: batch,
     })
     inserted += result.inserted
@@ -122,7 +127,16 @@ async function importSamples(rpc: Rpc, dataset: string, path: string) {
   }
   for await (const { value, lineNumber } of jsonLines(path)) {
     try {
-      const sample = taskSample.parse(value)
+      let input = value
+      if (window) {
+        const row = z.object({ dataset: z.string(), revision: z.string(), sample: taskSample }).parse(value)
+        const id = window.revisions.get(JSON.stringify([row.dataset, row.revision]))
+        if (!id) throw new Error('Unknown dataset revision')
+        if (batch.length && id !== dataset) await flush()
+        dataset = id
+        input = row.sample
+      }
+      const sample = taskSample.parse(input)
       const task = requireTask(sample.task_type, sample.task_version)
       if (['gold', 'holdout'].includes(sample.pool) !== Boolean(sample.gold_results)) {
         throw new Error('gold_results is required for gold and holdout only.')
@@ -139,6 +153,21 @@ async function importSamples(rpc: Rpc, dataset: string, path: string) {
   }
   await flush()
   return { inserted, unchanged }
+}
+
+async function importWindow(rpc: Rpc, directory: string) {
+  const manifestFile = await readFile(join(directory, 'manifest.json'))
+  const manifest = z.object({ version: z.literal(1), admit: z.object({
+    sha256: z.string().regex(/^[0-9a-f]{64}$/), rows: z.number().int().min(0).max(100_000),
+  }) }).parse(JSON.parse(manifestFile.toString('utf8')))
+  const digest = createHash('sha256').update(manifestFile).digest('hex')
+  const path = join(directory, 'admit.jsonl')
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(path)) hash.update(chunk)
+  if (hash.digest('hex') !== manifest.admit.sha256) throw new Error('Window admission file checksum mismatch')
+  const datasets = await rpc<{ slug: string; revision: string; id: string }[]>('dataset_list')
+  const revisions = new Map(datasets.map(d => [JSON.stringify([d.slug, d.revision]), d.id]))
+  return importSamples(rpc, '', path, { digest, revisions })
 }
 
 async function release(rpc: Rpc, dataset: string, tag: string, mode: string, destination: string) {
@@ -231,7 +260,7 @@ async function main(args: string[]) {
     return
   }
   const argumentCounts: Record<string, number> = {
-    datasets: 0, register: 1, policy: 2, import: 2, queue: 1, inspect: 1, review: 1,
+    datasets: 0, register: 1, policy: 2, import: 2, 'import-window': 1, queue: 1, inspect: 1, review: 1,
     reputation: 1, disable: 2, 'task-settings': 3, 'holdout-inputs': 1, evaluate: 2, release: 4, 'publish-link': 3,
   }
   const validQueueCursor = command === 'queue' && args.length === 3
@@ -244,6 +273,7 @@ async function main(args: string[]) {
     case 'datasets': return rpc('dataset_list')
     case 'register': return rpc('dataset_register', { p_dataset: datasetShape.parse(await load(first)) })
     case 'policy': return rpc('dataset_policy', { p_dataset: id(), p_policy: policyShape.parse(await load(second)) })
+    case 'import-window': return importWindow(rpc, first)
     case 'import': return importSamples(rpc, id(), second)
     case 'queue': return rpc('review_queue', { p_dataset: id(), p_limit: 100,
       p_after: second ? sampleId.parse(second) : null })
