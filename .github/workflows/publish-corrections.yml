@@ -61,11 +61,13 @@ jobs:
         if: steps.diff.outputs.changed == 'true'
         env:
           HF_OIDC_RESOURCE: datasets/Miwa-Keita/azooKey-agentic-corpus
+          PUBLICATION_STATE: ${{ steps.diff.outputs.state }}
           WITHDRAWN: ${{ steps.diff.outputs.withdrawn }}
         run: |
           delete=(data.jsonl manifest.json pending.jsonl real-persona-chat/pending.jsonl)
           for slug in $WITHDRAWN; do delete+=("$slug/data.jsonl" "$slug/manifest.json"); done
           args=()
           for path in "${delete[@]}"; do args+=(--delete "$path"); done
+          node scripts/prepare-public-diff.mjs "$CORPUS_ORIGIN" --verify-state "$PUBLICATION_STATE"
           hf upload "$HF_DATASET" "$RUNNER_TEMP/corpus-diff" . --repo-type dataset \
             "${args[@]}" --commit-message 'Update reading corrections'

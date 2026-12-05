@@ -16,8 +16,8 @@ def inventory(n, finished):
     sample = dict(source(n), id=f"id-{n}", input_hash=f"hash-{n}")
     return {"dataset": "dialogue", "revision": "1", "sample": sample, "finished": finished,
             "evidence": {"resolution": {"state": "provisional", "qc_version": "1",
-                                        "result": {"verdict": "correct"}},
-                         "annotations": [{"terms_version": "private-terms"}]} if finished else None}
+                                        "annotation_ids": ["a"], "result": {"verdict": "correct"}},
+                         "annotations": [{"id":"a", "contributor_id":"owner", "invalidated_at":None, "terms_version": "private-terms"}]} if finished else None}
 
 
 class Windows(unittest.TestCase):
@@ -26,7 +26,7 @@ class Windows(unittest.TestCase):
             root = Path(temp)
             sources = root / "sources.json"
             sources.write_text(encode([{"dataset": "dialogue", "revision": "1", "path": "candidates"}]))
-            (root / "candidates").write_text("".join(encode(source(n)) + "\n" for n in range(8)))
+            (root / "candidates").write_text("".join(encode(dict(source(n),input={"text":"例","reading":"れい"})) + "\n" for n in range(8)))
             live = root / "live"
 
             def write_inventory(records):
@@ -39,6 +39,7 @@ class Windows(unittest.TestCase):
             self.assertEqual([first[k]["rows"] for k in ("archive", "carry", "admit")], [1, 1, 2])
             self.assertEqual(plan(live, sources, root / "repeat", None, 3), first)
             selected = [int(r["sample"]["source_id"]) for r in rows(one / "admit.jsonl")]
+            self.assertEqual({r["sample"]["input"]["reading"] for r in rows(one / "admit.jsonl")}, {"レイ"})
             self.assertTrue(set(selected).isdisjoint([0, 1]))
             self.assertEqual(plan(live, sources, root / "full", None, 1)["admit"]["rows"], 0)
             with self.assertRaisesRegex(ValueError, "Missing sample"):
@@ -50,9 +51,9 @@ class Windows(unittest.TestCase):
             self.assertEqual([second[k]["rows"] for k in ("archive", "carry", "admit")], [4, 0, 3])
             projection = root / "publication"
             publication_input(two, projection)
-            self.assertEqual(len(list(rows(projection))), 4)
+            self.assertEqual(len(list(rows(projection))), 5)
             self.assertNotIn("private-terms", projection.read_text())
-            self.assertEqual({r["fact"]["verdict"] for r in rows(projection)}, {"correct"})
+            self.assertEqual({r["fact"]["verdict"] for r in rows(projection) if "fact" in r}, {"correct"})
 
             with (two / "archive.jsonl").open("a") as f:
                 f.write("{}\n")

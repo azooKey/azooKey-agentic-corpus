@@ -70,12 +70,59 @@ async function fetchForPublication(url, headers) {
   }
 }
 
-async function* archivedFacts(dataset, revision, covered) {
+async function readArchiveGeneration() {
+  if (!archive) return null
+  const input = createReadStream(archive, 'utf8')
+  try {
+    for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+      const { generation } = JSON.parse(line)
+      if (typeof generation === 'string' && /^[a-f0-9]{64}$/.test(generation)) return generation
+      break
+    }
+    throw new Error('Missing archive generation')
+  } finally {
+    input.destroy()
+  }
+}
+
+// Recheck immediately before the separate HF upload step, after CLI setup.
+if (repo === '--verify-state') {
+  const expected = JSON.parse(output)
+  for (const { dataset, revision } of sources) {
+    const url = new URL('/api/v1/datasets/' + dataset + '/' + revision + '/reading-export?publication=1', origin)
+    const response = await fetchForPublication(url)
+    const withdrawn = expected.withdrawn.includes(dataset)
+    if (response.status !== (withdrawn ? 410 : 200)) throw new Error('Publication permission changed')
+    const page = JSON.parse(response.text)
+    if (page.dataset !== dataset || page.source_revision !== revision || page.generation !== expected.generation
+        || page.evidence_epoch !== expected.evidenceEpoch || (withdrawn && page.status !== 'withdrawn')) {
+      throw new Error('Publication state changed before upload')
+    }
+  }
+  process.exit(0)
+}
+
+const generation = await readArchiveGeneration()
+let evidenceEpoch
+function checkGeneration(page) {
+  if (page.generation !== generation || !Number.isSafeInteger(page.evidence_epoch)
+      || (evidenceEpoch !== undefined && evidenceEpoch !== page.evidence_epoch)) {
+    throw new Error('Publication generation or evidence epoch mismatch')
+  }
+  evidenceEpoch = page.evidence_epoch
+}
+
+async function* archivedFacts(dataset, revision, covered, revoked) {
   const input = createReadStream(archive, 'utf8')
   try {
     for await (const line of createInterface({ input, crlfDelay: Infinity })) {
       const record = JSON.parse(line)
       if (record.dataset !== dataset || record.revision !== revision) continue
+      if (!Array.isArray(record.owners) || !record.owners.length ||
+          record.owners.some(hash => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) {
+        throw new Error('Invalid archive evidence')
+      }
+      if (record.owners.some(hash => revoked.has(hash))) continue
       const row = record.fact
       if (row.state !== 'verified' && !(row.state === 'provisional' && row.verdict === 'correct')) {
         throw new Error('Unexpected archived reading state')
@@ -97,6 +144,7 @@ async function prepareSnapshot({ dataset, revision }) {
   const url = new URL(`/api/v1/datasets/${dataset}/${revision}/reading-export`, origin)
   url.searchParams.set('publication', '1')
   const covered = new Set()
+  let revoked
   if (archive) url.searchParams.set('coverage', '1')
   const counts = { checked: 0, verified: 0 }
   const digest = createHash('sha256')
@@ -111,11 +159,19 @@ async function prepareSnapshot({ dataset, revision }) {
       if (response.status === 410) {
         const decision = JSON.parse(response.text)
         if (decision.status === 'withdrawn' && decision.dataset === dataset && decision.source_revision === revision) {
+          checkGeneration(decision)
           return { dataset, withdrawn: true }
         }
       }
       if (!response.ok) throw new Error(`${dataset}: export page returned HTTP ${response.status}`)
       const page = JSON.parse(response.text)
+      checkGeneration(page)
+      if (archive && after === '') {
+        if (!Array.isArray(page.revoked) || page.revoked.some(key => !/^[a-f0-9]{64}$/.test(key))) {
+          throw new Error('Missing revocation information')
+        }
+        revoked = new Set(page.revoked)
+      }
       const current = { name: page.name, source_url: page.source_url, license: page.license, attribution: page.attribution }
       if (page.dataset !== dataset || page.source_revision !== revision || !Array.isArray(page.items)
           || Object.values(current).some(value => typeof value !== 'string')
@@ -145,12 +201,9 @@ async function prepareSnapshot({ dataset, revision }) {
       after = next
       pages++
     } while (after)
-    if (previous.ok && JSON.parse(previous.text).includes_archive && !archive) {
-      throw new Error(dataset + ': previously published archive input is missing')
-    }
     if (archive) {
       let chunk = ''
-      for await (const row of archivedFacts(dataset, revision, covered)) {
+      for await (const row of archivedFacts(dataset, revision, covered, revoked)) {
         chunk += encodeRow(row)
         counts[row.status]++
         if (chunk.length >= 65536) {
@@ -219,5 +272,5 @@ try {
   await rm(staging, { recursive: true, force: true })
 }
 if (process.env.GITHUB_OUTPUT) {
-  await appendFile(process.env.GITHUB_OUTPUT, `changed=${changed}\nwithdrawn=${withdrawn.join(' ')}\n`)
+  await appendFile(process.env.GITHUB_OUTPUT, `changed=${changed}\nwithdrawn=${withdrawn.join(' ')}\nstate=${JSON.stringify({generation,evidenceEpoch,withdrawn})}\n`)
 }

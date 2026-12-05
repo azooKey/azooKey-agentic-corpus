@@ -1,3 +1,17 @@
+create table corpus.evidence_epoch (
+  singleton boolean primary key check(singleton), version bigint not null
+);
+insert into corpus.evidence_epoch values (true,0);
+create function corpus.bump_evidence_epoch() returns trigger language plpgsql set search_path=pg_catalog as $$
+begin
+  update corpus.evidence_epoch set version=version+1 where singleton;
+  return null;
+end;
+$$;
+create trigger contributor_evidence_epoch after update of disabled_at on corpus.contributors
+for each row when (old.disabled_at is distinct from new.disabled_at) execute function corpus.bump_evidence_epoch();
+create index contributors_disabled on corpus.contributors(id) where disabled_at is not null;
+
 -- The publisher can suppress archived rows for every live sample, including
 -- samples whose last annotation has since been invalidated.
 drop function public.corpus_reading_export_page(text,text,uuid);
@@ -6,7 +20,10 @@ drop function public.corpus_reading_export_page(text,text,uuid);
 create function public.corpus_reading_export_page(p_slug text, p_revision text, p_after uuid, p_coverage boolean default false,
   p_report_withdrawal boolean default false)
 returns jsonb language sql stable security definer set search_path = pg_catalog as $$
-  with dataset as materialized (
+  with publication as (
+    select h.digest as generation, e.version as evidence_epoch from corpus.evidence_epoch e
+      left join corpus.window_head h using(singleton) where e.singleton
+  ), dataset as materialized (
     select id, slug, revision, name, source_url, license, attribution
     from corpus.dataset_revisions where slug = p_slug and revision = p_revision
       and approved_at is not null and allow_raw_export and allow_result_export
@@ -48,11 +65,17 @@ returns jsonb language sql stable security definer set search_path = pg_catalog 
     'source_url', d.source_url, 'license', d.license, 'attribution', d.attribution,
     'next_cursor', (select id from page order by id offset 511 limit 1),
     'items', coalesce((select jsonb_agg(to_jsonb(f) order by f.id) from facts f), '[]'))
+    || case when p_report_withdrawal then (select to_jsonb(p) from publication p) else '{}'::jsonb end
+    || case when p_coverage and p_after is null then jsonb_build_object('revoked', coalesce((
+      select jsonb_agg(encode(sha256(convert_to(p.generation || ':' || c.id::text,'UTF8')),'hex'))
+      from corpus.contributors c cross join publication p where c.disabled_at is not null and p.generation is not null
+    ),'[]')) else '{}'::jsonb end
     || case when p_coverage then jsonb_build_object('coverage', coalesce((select jsonb_agg(
       encode(sha256(convert_to(task_version::text || ':' || source_id, 'UTF8')), 'hex')) from page where task_type = 'reading_review'), '[]')) else '{}'::jsonb end
   from dataset d
   union all
   select jsonb_build_object('status', 'withdrawn', 'dataset', d.slug, 'source_revision', d.revision)
+    || (select to_jsonb(p) from publication p)
   from corpus.dataset_revisions d where p_report_withdrawal and d.slug = p_slug and d.revision = p_revision
     and (d.approved_at is null or not d.allow_raw_export or not d.allow_result_export)
 $$;

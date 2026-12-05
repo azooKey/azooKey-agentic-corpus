@@ -1,15 +1,12 @@
-create temp table retiring on commit drop as
-  select (record->'sample'->>'id')::uuid as id, record from restore_records;
-alter table retiring add primary key (id);
-create unique index on current_inventory (((record->'sample'->>'id')::uuid));
-
 do $$
 begin
   if (select digest from corpus.window_head where singleton) is distinct from (select parent from rotation)
     then raise exception 'Window parent mismatch'; end if;
   if not exists (select from corpus.public_stats_backfill where singleton and initialized)
     then raise exception 'Statistics have not finished initializing'; end if;
-  if exists (select from retiring r left join current_inventory i on (i.record->'sample'->>'id')::uuid = r.id
+  if exists (select from retiring r left join lateral (
+    select v.record from corpus.window_inventory v where v.id=r.id offset 0
+  ) i on true
     where i.record is distinct from r.record or not (r.record->>'finished')::boolean)
     then raise exception 'Window changed since inventory'; end if;
 end;
@@ -56,13 +53,5 @@ from (select (record->'sample'->>'dataset_revision_id')::uuid dataset_id, count(
 delete from corpus.public_stats_projected where sample_id in (select id from retiring);
 delete from corpus.public_stats_dirty where sample_id in (select id from retiring);
 insert into corpus.window_head(singleton, digest, remaining)
-select true, digest, greatest(0,capacity - (select count(*) from corpus.samples where pool in ('priority','random')))
+select true, digest, capacity - (select count(*) from corpus.samples where pool in ('priority','random'))
 from rotation on conflict (singleton) do update set digest = excluded.digest, remaining = excluded.remaining;
-
--- Deleted work otherwise leaves holes in the random draw range indefinitely.
--- RESTART (unlike setval) rolls back together with a failed rotation.
-alter sequence corpus.ordinary_draw_number restart with 1;
-alter sequence corpus.review_draw_number restart with 1;
-delete from corpus.claim_draw_slots;
-insert into corpus.claim_draw_slots(work_id, review, slot)
-select id, round >= 2, corpus.next_draw_number(round >= 2) from corpus.work_items;

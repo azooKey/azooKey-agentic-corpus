@@ -954,18 +954,57 @@ test('batch inventory carries unfinished work and restores published readings an
   const me = () => rpc('stats_me', a.id)
   await refresh()
   const history = () => rpc('corrections_me', a.id, 0)
+  const original = new Map<string, unknown>()
+  for (const mode of ['training','corpus','diff']) {
+    const version = 'before-' + mode
+    await rpc('release_create', dataset, version, mode)
+    original.set(mode, await rpc('release_page', dataset, version, 0))
+  }
   const before = { published: await page(), me: await me(), history: await history() }
   await pg.exec('begin; create temp table restore_records (record jsonb not null) on commit drop')
   await pg.query('insert into restore_records values ($1)', [entry])
   // The in-memory clone retains shared leases, submissions, accounts and consent.
   await pg.exec("create temp table rotation as select repeat('1',64) digest,null::text parent,1 as capacity,true as full_restore")
   await pg.exec(await readFile('scripts/batches/lock.sql', 'utf8'))
-  await pg.exec('create temp table current_inventory as ' + sql)
+  await pg.exec(await readFile('scripts/batches/lock-retiring.sql', 'utf8'))
   await pg.exec(await readFile('scripts/batches/retire.sql', 'utf8'))
   await refresh()
   assert.equal((await pg.query('select id from corpus.samples')).rows.length, 0)
   assert.deepEqual(await me(), before.me)
   assert.deepEqual(await history(), before.history)
+  await pg.exec('savepoint absent_header')
+  await assert.rejects(rpc('release_create', dataset, 'missing', 'training'), /RELEASE_ARCHIVE_REQUIRED/)
+  await pg.exec('rollback to absent_header')
+  await pg.query("create temp table release_archive_header as select repeat('1',64) digest, $1::uuid dataset", [dataset])
+  await pg.exec(`create temp table release_archive_rows as select
+    (record->'sample'->>'id')::uuid id,record->'sample'->>'source_id' source_id,
+    record->'sample'->>'source_group_id' source_group_id, 'reading_review'::text task_type,1 task_version,
+    record->'sample'->'input' input,record->'evidence'->'resolution'->'result' result,
+    record->'evidence'->'resolution'->>'qc_version' qc_version,
+    array(select (a->>'contributor_id')::uuid from jsonb_array_elements(record->'evidence'->'annotations') a) owners
+    from restore_records`)
+  for (const mode of original.keys()) {
+    const version = 'after-' + mode
+    assert.equal((await rpc<{rows: number}>('release_create', dataset, version, mode)).rows, 1)
+    assert.deepEqual(await rpc('release_page', dataset, version, 0), original.get(mode))
+  }
+  await pg.exec('savepoint restore_full')
+  await pg.exec('update rotation set full_restore=false; update corpus.window_head set remaining=0')
+  await assert.rejects(pg.exec(await readFile('scripts/batches/restore.sql','utf8')), /WINDOW_FULL/)
+  await pg.exec('rollback to restore_full')
+  await pg.exec('savepoint disabled_cold')
+  await rpc('disable_contributor', b.id, 'fixture invalidation')
+  assert.equal((await rpc<{rows: number}>('release_create', dataset, 'revoked', 'training')).rows, 0)
+  const revoked = await rpc<{revoked:string[]; generation: string; evidence_epoch: number}>(
+    'reading_export_page','synthetic-dialogue','local-v1',null,true,true)
+  assert.equal(revoked.generation, '1'.repeat(64))
+  assert.equal(revoked.revoked.length, 1)
+  assert.equal(revoked.evidence_epoch, 1)
+  await pg.exec(await readFile('scripts/batches/restore.sql','utf8'))
+  assert.equal((await pg.query<{state:string}>("select state from corpus.resolutions")).rows[0].state, 'pending')
+  assert.equal((await pg.query<{n:number}>("select count(*)::int n from corpus.work_items where completed_by is null")).rows[0].n, 1)
+  assert.equal((await pg.query<{n:number}>("select count(*)::int n from corpus.annotations where invalidated_at is not null")).rows[0].n, 1)
+  await pg.exec('rollback to disabled_cold')
   await pg.exec(await readFile('scripts/batches/restore.sql', 'utf8'))
   await pg.exec('commit')
   await refresh()
@@ -974,7 +1013,7 @@ test('batch inventory carries unfinished work and restores published readings an
   await rpc('dataset_policy', dataset, { ...approved, allow_result_export: false })
   assert.equal(await page(), null)
   assert.deepEqual(await rpc('reading_export_page', 'synthetic-dialogue', 'local-v1', null, false, true),
-    { status: 'withdrawn', dataset: 'synthetic-dialogue', source_revision: 'local-v1' })
+    { status: 'withdrawn', dataset: 'synthetic-dialogue', source_revision: 'local-v1', generation: null, evidence_epoch: 0 })
   assert.equal(await rpc('reading_export_page', 'missing', 'local-v1', null, false, true), null)
 })
 
@@ -995,7 +1034,7 @@ test('window admission preserves live leases, reserves carryover capacity and is
   await pg.exec('create temp table restore_records(record jsonb)')
   await pg.query('create temp table rotation as select $1::text digest, null::text parent, 2 capacity', [digest])
   await pg.exec(await readFile('scripts/batches/lock.sql', 'utf8'))
-  await pg.exec('create temp table current_inventory as ' + sql)
+  await pg.exec(await readFile('scripts/batches/lock-retiring.sql', 'utf8'))
   await pg.exec(await readFile('scripts/batches/retire.sql', 'utf8'))
   await pg.exec('commit')
   const sample = { ...template, source_id: 'next-window' }
@@ -1013,6 +1052,12 @@ test('window admission preserves live leases, reserves carryover capacity and is
   assert.equal((await status()).finished, false)
   await pg.query('delete from corpus.work_items where round = 1 and completed_by is null')
   assert.equal((await status()).finished, true)
+  await rpc('dataset_policy', dataset, { ...approved, paused: true })
+  for (const pool of ['gold','holdout']) {
+    assert.deepEqual(await rpc('import', dataset, [{...template, pool, source_id: pool, gold_results:[{verdict:'correct'}]}]),
+      { inserted: 1, unchanged: 0 })
+  }
+  assert.equal((await pg.query<{remaining:number}>('select remaining from corpus.window_head')).rows[0].remaining, 0)
   await pg.exec('set role anon')
   await assert.rejects(rpc('window_import', digest, dataset, [sample]), /permission denied/)
 })

@@ -4,6 +4,8 @@ do $$
 begin
   if exists(select from corpus.window_head where digest <> (select digest from rotation))
     then raise exception 'Restore bundle does not match retired history'; end if;
+  if (select count(*) from restore_records) > (select remaining from corpus.window_head where singleton)
+    then raise exception 'WINDOW_FULL'; end if;
   if exists (
     select from restore_records b left join corpus.dataset_revisions d
       on d.id = (b.record->'sample'->>'dataset_revision_id')::uuid
@@ -43,6 +45,16 @@ cross join lateral jsonb_populate_recordset(null::corpus.operator_reviews, b.rec
 insert into corpus.resolutions
 select (jsonb_populate_record(null::corpus.resolutions, record->'evidence'->'resolution')).* from restore_records;
 
+-- Evidence may have been revoked during cold storage. Reopen the corresponding
+-- rounds and recompute from surviving opinions, just as a live disable does.
+create temp table revoked_work on commit drop as
+select a.id,a.work_item_id,a.sample_id,c.disabled_at
+from restore_records b join corpus.annotations a on a.sample_id=(b.record->'sample'->>'id')::uuid
+join corpus.contributors c on c.id=a.contributor_id where c.disabled_at is not null and a.invalidated_at is null;
+update corpus.annotations a set invalidated_at=v.disabled_at from revoked_work v where a.id=v.id;
+update corpus.work_items w set completed_by=null,lease_id=null from revoked_work v where w.id=v.work_item_id;
+select corpus.resolve(sample_id) from (select distinct sample_id from revoked_work where work_item_id is not null) affected;
+
 -- When reopening the current archive its counts are already in the hot totals.
 -- Seed the prior projection so later corrections are applied as differences.
 insert into corpus.public_stats_projected
@@ -57,6 +69,8 @@ delete from corpus.window_history where id in (
   select (a->>'id')::uuid from restore_records b cross join lateral jsonb_array_elements(b.record->'evidence'->'annotations') a
 );
 -- Partial reopening keeps the archive lineage and reserves the added hot rows.
-update corpus.window_head set remaining = greatest(0,remaining - (select count(*) from restore_records))
+update corpus.window_head set remaining = remaining - (select count(*) from restore_records)
 where not (select full_restore from rotation);
+update corpus.evidence_epoch set version=version+1
+where not (select full_restore from rotation) and exists(select from restore_records);
 delete from corpus.window_head where (select full_restore from rotation);

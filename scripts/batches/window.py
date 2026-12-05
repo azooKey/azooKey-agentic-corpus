@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import tempfile
 
 
@@ -61,9 +62,22 @@ def load_inventory(db, path):
         raise ValueError("Incomplete inventory")
 
 
+def normalized_samples(path):
+    script = Path(__file__).resolve().with_name("normalize-source.ts")
+    with subprocess.Popen(["node", "--import", "tsx", str(script), str(path.resolve())],
+                          cwd=script.parents[2], stdout=subprocess.PIPE, encoding="utf8") as process:
+        try:
+            for line in process.stdout:
+                yield json.loads(line)
+        finally:
+            process.stdout.close()
+        if process.wait():
+            raise ValueError(f"Cannot normalize {path}")
+
+
 def load_sources(db, path):
     for source in json.loads(path.read_text(encoding="utf8")):
-        for sample in rows(path.parent / source["path"]):
+        for sample in normalized_samples(path.parent / source["path"]):
             pool = sample.get("pool", "priority")
             if pool not in ("priority", "random", "gold", "holdout"):
                 raise ValueError("Invalid sample pool")
@@ -174,10 +188,21 @@ def plan(inventory, sources, output, previous, capacity):
             db.close()
 
 
+def evidence_owners(record):
+    resolution = record["evidence"]["resolution"]
+    evidence = set(resolution["annotation_ids"])
+    annotations = [a for a in record["evidence"]["annotations"] if a["id"] in evidence and not a["invalidated_at"]]
+    if not evidence or len(annotations) != len(evidence):
+        raise ValueError("Missing resolution evidence")
+    return sorted({a["contributor_id"] for a in annotations})
+
+
 def publication_input(bundle, output):
     """Only final public reading facts leave the private operator bundle."""
     check(bundle)
+    generation = fingerprint(bundle / "manifest.json")
     with output.open("x", encoding="utf8") as out:
+        out.write(encode({"generation": generation}) + "\n")
         for row in rows(bundle / "archive.jsonl"):
             sample = row["sample"]
             if sample["task_type"] != "reading_review":
@@ -192,17 +217,47 @@ def publication_input(bundle, output):
                     "initial_reading": sample["input"]["reading"], "state": state,
                     "verified_reading": resolution["result"].get("corrected_reading"),
                     "verdict": verdict, "quality_control_version": resolution["qc_version"], "proposals": []}
-            out.write(encode({"dataset": row["dataset"], "revision": row["revision"], "fact": fact}) + "\n")
+            owners = [hashlib.sha256((generation + ":" + owner).encode()).hexdigest()
+                      for owner in evidence_owners(row)]
+            out.write(encode({"dataset": row["dataset"], "revision": row["revision"], "fact": fact, "owners": owners}) + "\n")
     return {"sha256": fingerprint(output)}
 
 
-def archive_round(bundle, original):
+def release_sql(bundle, dataset, stream):
+    check(bundle)
+    digest = fingerprint(bundle / "manifest.json")
+    print(r"\set ON_ERROR_STOP on", file=stream)
+    print("begin;", file=stream)
+    print("create temp table release_archive_header on commit drop as select '" + digest +
+          "'::text digest, :'dataset'::uuid dataset;", file=stream)
+    print("create temp table release_archive_rows (id uuid primary key,source_id text,source_group_id text,"
+          "task_type text,task_version integer,input jsonb,result jsonb,qc_version text,owners uuid[],"
+          "unique(source_id,task_type,task_version)) on commit drop;", file=stream)
+    print(r"\copy release_archive_rows from stdin with (format csv)", file=stream)
+    writer = csv.writer(stream, lineterminator="\n")
+    for row in rows(bundle / "archive.jsonl"):
+        sample = row["sample"]
+        resolution = row["evidence"]["resolution"]
+        if (sample["dataset_revision_id"] == dataset and sample["task_type"] == "reading_review" and
+                resolution["state"] == "verified" and resolution["result"]["verdict"] in ("correct", "incorrect")):
+            writer.writerow([sample["id"], sample["source_id"], sample["source_group_id"], sample["task_type"],
+                             sample["task_version"], encode(sample["input"]), encode(resolution["result"]),
+                             resolution["qc_version"], "{" + ",".join(evidence_owners(row)) + "}"])
+    print(r"\.", file=stream)
+    print("select public.corpus_release_create(:'dataset'::uuid, :'version', :'mode');", file=stream)
+    print("commit;", file=stream)
+
+
+def archive_round(bundle, original, selection=None):
     """Use the latest evidence for the samples retired in the selected round."""
-    if original is None:
+    if original is None and selection is None:
         yield from rows(bundle / "archive.jsonl")
         return
-    check(original)
-    wanted = {row["sample"]["id"] for row in rows(original / "retire.jsonl")}
+    if original:
+        check(original)
+        wanted = {row["sample"]["id"] for row in rows(original / "retire.jsonl")}
+    else:
+        wanted = set(selection.read_text().splitlines())
     for row in rows(bundle / "archive.jsonl"):
         if row["sample"]["id"] in wanted:
             wanted.remove(row["sample"]["id"])
@@ -211,14 +266,14 @@ def archive_round(bundle, original):
         raise ValueError("The selected round includes samples outside the current archive")
 
 
-def database_script(bundle, stream, rotate, original=None):
+def database_script(bundle, stream, rotate, original=None, selection=None):
     manifest = check(bundle)
     print(r"\set ON_ERROR_STOP on", file=stream)
     print("begin;", file=stream)
     print("create temp table restore_records (record jsonb not null) on commit drop;", file=stream)
     print(r"\copy restore_records from stdin with (format csv)", file=stream)
     writer = csv.writer(stream, lineterminator="\n")
-    records = rows(bundle / "retire.jsonl") if rotate else archive_round(bundle, original)
+    records = rows(bundle / "retire.jsonl") if rotate else archive_round(bundle, original, selection)
     for record in records:
         writer.writerow([encode(record)])
     print(r"\.", file=stream)
@@ -231,7 +286,7 @@ def database_script(bundle, stream, rotate, original=None):
     parent_sql = "'" + parent + "'" if parent else "null"
     print("create temp table rotation as select '" + digest + "'::text as digest, " + parent_sql +
           "::text as parent, " + str(manifest["capacity"]) + " as capacity, " +
-          ("false" if original else "true") + " as full_restore;", file=stream)
+          ("false" if original or selection else "true") + " as full_restore;", file=stream)
     scripts = Path(__file__).parent
     print((scripts / "lock.sql").read_text(), file=stream)
     if rotate:
@@ -239,12 +294,17 @@ def database_script(bundle, stream, rotate, original=None):
         print(r"\if :already_applied", file=stream)
         print(r"\echo Window already applied.", file=stream)
         print(r"\else", file=stream)
-        print("create temp table current_inventory on commit drop as", file=stream)
-        print((scripts / "inventory.sql").read_text(), file=stream)
+        print((scripts / "lock-retiring.sql").read_text(), file=stream)
+    else:
+        print("lock table corpus.contributors, corpus.dataset_revisions, corpus.samples, corpus.work_items, "
+              "corpus.leases, corpus.lease_items, corpus.annotations, corpus.submissions, corpus.resolutions, "
+              "corpus.operator_reviews in share row exclusive mode;", file=stream)
     print((scripts / ("retire.sql" if rotate else "restore.sql")).read_text(), file=stream)
     if rotate:
         print(r"\endif", file=stream)
     print("commit;", file=stream)
+    if rotate:
+        print((scripts / "repack.sql").read_text(), file=stream)
 
 
 if __name__ == "__main__":
@@ -263,18 +323,37 @@ if __name__ == "__main__":
         script.add_argument("bundle", type=Path)
         script.add_argument("output", type=Path)
         if name == "restore-sql":
-            script.add_argument("--round", type=Path, dest="original")
+            subset = script.add_mutually_exclusive_group()
+            subset.add_argument("--round", type=Path, dest="original")
+            subset.add_argument("--samples", type=Path, dest="selection")
     publication = cli.add_parser("publication-input")
     publication.add_argument("bundle", type=Path)
     publication.add_argument("output", type=Path)
+    affected = cli.add_parser("affected")
+    affected.add_argument("bundle", type=Path)
+    affected.add_argument("contributor")
+    release = cli.add_parser("release-sql")
+    release.add_argument("bundle", type=Path)
+    release.add_argument("dataset")
+    release.add_argument("output", type=Path)
     args = parser.parse_args()
     if args.command == "plan":
         result = plan(args.inventory, args.sources, args.output, args.previous, args.capacity)
+    elif args.command == "release-sql":
+        with args.output.open("x", encoding="utf8", newline="") as stream:
+            release_sql(args.bundle, args.dataset, stream)
+        result = {"output": str(args.output)}
+    elif args.command == "affected":
+        check(args.bundle)
+        for row in rows(args.bundle / "archive.jsonl"):
+            if any(a["contributor_id"] == args.contributor and not a["invalidated_at"] for a in row["evidence"]["annotations"]):
+                print(row["sample"]["id"])
+        raise SystemExit(0)
     elif args.command == "publication-input":
         result = publication_input(args.bundle, args.output)
     elif args.command in ("restore-sql", "rotate-sql"):
         with args.output.open("x", encoding="utf8", newline="") as stream:
-            database_script(args.bundle, stream, args.command == "rotate-sql", getattr(args, "original", None))
+            database_script(args.bundle, stream, args.command == "rotate-sql", getattr(args, "original", None), getattr(args, "selection", None))
         result = {"output": str(args.output)}
     else:
         result = check(args.bundle)

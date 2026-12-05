@@ -1,3 +1,6 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile, appendFile } from 'node:fs/promises'
@@ -5,7 +8,8 @@ import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { createClient } from '@supabase/supabase-js'
 import { z } from 'zod'
-import { capability, sampleId, taskDefinition } from '../shared/tasks'
+import { capability, sampleId } from '../shared/tasks'
+import { normalizeSample, requireTask, taskSample } from './sample'
 
 const text = (length: number) => z.string().trim().min(1).max(length)
 const httpsUrl = z.url({ protocol: /^https$/ })
@@ -19,16 +23,6 @@ const policyShape = z.strictObject({
   approved: z.boolean(), paused: z.boolean(), allow_agent_input: z.boolean(),
   allow_raw_export: z.boolean(), allow_result_export: z.boolean(),
   allow_training: z.boolean(), policy_note: text(3000),
-})
-const taskSample = z.strictObject({
-  source_id: text(250),
-  source_group_id: text(250).optional(),
-  task_type: capability.shape.task_type,
-  task_version: capability.shape.version,
-  pool: z.enum(['priority', 'random', 'gold', 'holdout']).default('priority'),
-  priority: z.number().int().min(-10000).max(10000).default(0),
-  input: z.unknown(),
-  gold_results: z.array(z.unknown()).min(1).max(10).optional(),
 })
 const taskSettings = z.strictObject({
   max_batch_size: z.number().int().min(1).max(50).optional(),
@@ -58,7 +52,7 @@ const usage = `Usage: npm run ops -- <command>
   disable <contributor-uuid> <reason>
   holdout-inputs <dataset-uuid>
   evaluate <dataset-uuid> <predictions.jsonl>
-  release <dataset-uuid> <version> <corpus|diff|training> <output-directory>
+  release <dataset-uuid> <version> <corpus|diff|training> <output-directory> [window-directory]
   publish-link <dataset-uuid> <version> <https://huggingface.co/datasets/...>
 
 Set SUPABASE_URL and SUPABASE_SECRET_KEY in the operator environment.
@@ -103,12 +97,6 @@ async function* jsonLines(path: string) {
   }
 }
 
-function requireTask(taskType: string, version: number) {
-  const task = taskDefinition(taskType, version)
-  if (!task) throw new Error(`Unknown task: ${taskType}/${version}`)
-  return task
-}
-
 async function importSamples(rpc: Rpc, dataset: string, path: string, window?: {
   digest: string; revisions: Map<string, string>
 }) {
@@ -136,16 +124,7 @@ async function importSamples(rpc: Rpc, dataset: string, path: string, window?: {
         dataset = id
         input = row.sample
       }
-      const sample = taskSample.parse(input)
-      const task = requireTask(sample.task_type, sample.task_version)
-      if (['gold', 'holdout'].includes(sample.pool) !== Boolean(sample.gold_results)) {
-        throw new Error('gold_results is required for gold and holdout only.')
-      }
-      batch.push({
-        ...sample,
-        input: task.parseInput(sample.input),
-        gold_results: sample.gold_results?.map(task.parseResult),
-      })
+      batch.push(normalizeSample(input))
     } catch (error) {
       throw new Error(`${path}:${lineNumber}: ${String(error)}`)
     }
@@ -170,7 +149,7 @@ async function importWindow(rpc: Rpc, directory: string) {
   return importSamples(rpc, '', path, { digest, revisions })
 }
 
-async function release(rpc: Rpc, dataset: string, tag: string, mode: string, destination: string) {
+async function release(rpc: Rpc, dataset: string, tag: string, mode: string, destination: string, bundle?: string) {
   const path = resolve(destination)
   const parent = dirname(path)
   const existing = await lstat(path).catch(error => {
@@ -181,6 +160,14 @@ async function release(rpc: Rpc, dataset: string, tag: string, mode: string, des
   await mkdir(parent, { recursive: true })
   const staging = await mkdtemp(join(parent, '.corpus-export-'))
   try {
+    if (bundle) {
+      const script = join(staging, 'stage-release.sql')
+      const generator = fileURLToPath(new URL('./batches/window.py', import.meta.url))
+      await promisify(execFile)('python3', [generator, 'release-sql', bundle, dataset, script])
+      await promisify(execFile)('psql', ['-Xq', '-v', 'dataset=' + dataset, '-v', 'version=' + tag,
+        '-v', 'mode=' + mode, '-f', script])
+      await rm(script)
+    }
     const meta = await rpc<{ rows: number }>('release_create', { p_dataset: dataset, p_version: tag, p_mode: mode })
     const dataPath = join(staging, 'data.jsonl')
     await writeFile(dataPath, '', { flag: 'wx' })
@@ -263,8 +250,9 @@ async function main(args: string[]) {
     datasets: 0, register: 1, policy: 2, import: 2, 'import-window': 1, queue: 1, inspect: 1, review: 1,
     reputation: 1, disable: 2, 'task-settings': 3, 'holdout-inputs': 1, evaluate: 2, release: 4, 'publish-link': 3,
   }
+  const releaseWithArchive = command === 'release' && args.length === 6
   const validQueueCursor = command === 'queue' && args.length === 3
-  if (!Object.hasOwn(argumentCounts, command) || (!validQueueCursor && args.length !== argumentCounts[command] + 1)) {
+  if (!Object.hasOwn(argumentCounts, command) || (!validQueueCursor && !releaseWithArchive && args.length !== argumentCounts[command] + 1)) {
     throw new Error(usage)
   }
   const rpc = operatorRpc()
@@ -290,7 +278,7 @@ async function main(args: string[]) {
     case 'disable': return rpc('disable_contributor', { p_contributor: id(), p_reason: text(500).parse(second) })
     case 'holdout-inputs': return rpc('holdout', { p_dataset: id(), p_answers: false })
     case 'evaluate': return evaluate(rpc, id(), second)
-    case 'release': return release(rpc, id(), revision.parse(second), z.enum(['corpus', 'diff', 'training']).parse(third), fourth)
+    case 'release': return release(rpc, id(), revision.parse(second), z.enum(['corpus', 'diff', 'training']).parse(third), fourth, args[5])
     case 'publish-link': {
       const url = httpsUrl.parse(third)
       const parsed = new URL(url)

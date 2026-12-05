@@ -5,7 +5,9 @@ create function public.corpus_import(p_dataset uuid, p_samples jsonb) returns js
 language plpgsql security definer set search_path = pg_catalog as $$
 begin
   lock table corpus.window_head in share mode;
-  if exists(select from corpus.window_head) then perform corpus.fail('WINDOW_REQUIRED'); end if;
+  if exists(select from corpus.window_head) and exists (
+    select from jsonb_array_elements(p_samples) item where coalesce(item->>'pool','') not in ('gold','holdout')
+  ) then perform corpus.fail('WINDOW_REQUIRED'); end if;
   return corpus.corpus_import(p_dataset,p_samples);
 end;
 $$;
