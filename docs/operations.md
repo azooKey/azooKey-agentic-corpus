@@ -69,7 +69,7 @@ Hugging Face へ出す際は、出典・帰属・用途・品質結果を Datase
 
 ### 確認した文と読みを定期公開する
 
-`.github/workflows/publish-corrections.yml` は毎時15分ごろに公開対象を確認します。出典ごとの `data.jsonl` に、判定が提出された文を1文1行で収録します。修正なしの文は元の読み、修正ありの文は修正後の読みを載せます。読みが定まらない場合は `reading: null` とし、公開可能な検証中の修正案は同じ行の `proposed_readings` に入ります。`status` は確認済みが `checked`、検証が済むと `verified` です。以前の版は Hugging Face のコミット履歴から参照できます。
+`.github/workflows/publish-corrections.yml` は毎日午前3時15分ごろ（日本時間）に公開対象を確認します。出典ごとの `data.jsonl` に、判定が提出された文を1文1行で収録します。修正なしの文は元の読み、修正ありの文は修正後の読みを載せます。読みが定まらない場合は `reading: null` とし、公開可能な検証中の修正案は同じ行の `proposed_readings` に入ります。`status` は確認済みが `checked`、検証が済むと `verified` です。以前の版は Hugging Face のコミット履歴から参照できます。
 
 日本語 Wikipedia は `jawiki/`、RealPersonaChat v1.0.0 は `real-persona-chat/` に格納します。各行には読みの対象文（`text`）とその読み（`reading`）、記事や対話ファイルの固定版リンク（`source_group_id`）が入ります。各ディレクトリの `manifest.json` には全行数、ステータス別の行数、JSONL と Dataset Card の SHA-256 が入ります。両方の出典を確認し、前回から変わった内容と Dataset Card を同じコミットで更新します。
 
