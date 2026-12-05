@@ -265,34 +265,14 @@ def release_sql(bundle, dataset, mode, stream):
     print("commit;", file=stream)
 
 
-def archive_round(bundle, original, selection=None):
-    """Use the latest evidence for the samples retired in the selected round."""
-    if original is None and selection is None:
-        yield from rows(bundle / "archive.jsonl")
-        return
-    if original:
-        check(original)
-        wanted = {row["sample"]["id"] for row in rows(original / "retire.jsonl")}
-    else:
-        wanted = set(selection.read_text().splitlines())
-    for row in rows(bundle / "archive.jsonl"):
-        if row["sample"]["id"] in wanted:
-            wanted.remove(row["sample"]["id"])
-            yield row
-    if wanted:
-        raise ValueError("The selected round includes samples outside the current archive")
-
-
-def database_script(bundle, stream, rotate, original=None, selection=None, full_clone=False):
-    if full_clone and (rotate or original or selection):
-        raise ValueError("Full clone requires a complete restore")
+def database_script(bundle, stream, rotate):
     manifest = check(bundle)
     print(r"\set ON_ERROR_STOP on", file=stream)
     print("begin;", file=stream)
     print("create temp table restore_records (record jsonb not null) on commit drop;", file=stream)
     print(r"\copy restore_records from stdin with (format csv)", file=stream)
     writer = csv.writer(stream, lineterminator="\n")
-    records = rows(bundle / "retire.jsonl") if rotate else archive_round(bundle, original, selection)
+    records = rows(bundle / ("retire.jsonl" if rotate else "archive.jsonl"))
     for record in records:
         writer.writerow([encode(record)])
     print(r"\.", file=stream)
@@ -312,9 +292,7 @@ def database_script(bundle, stream, rotate, original=None, selection=None, full_
     parent_sql = "'" + parent + "'" if parent else "null"
     print("create temp table rotation as select '" + digest + "'::text as digest, " + parent_sql +
           "::text as parent, " + str(manifest["capacity"]) + " as capacity, " +
-          str(manifest["admit"]["rows"]) + " as admissions, " +
-          ("false" if original or selection else "true") + " as full_restore, " +
-          ("true" if full_clone else "false") + " as full_clone;", file=stream)
+          ("false" if rotate else "true") + " as full_clone;", file=stream)
     scripts = Path(__file__).parent
     print((scripts / "lock.sql").read_text(), file=stream)
     if rotate:
@@ -331,9 +309,11 @@ def database_script(bundle, stream, rotate, original=None, selection=None, full_
     if planned:
         print("alter table restore_records rename to retired_records;", file=stream)
         print("alter table planned_restores rename to restore_records;", file=stream)
-        print("update rotation set full_restore=false;", file=stream)
         print((scripts / "restore.sql").read_text(), file=stream)
     if rotate:
+        # Ordinary imports could still have arrived between inventory and the first cutover.
+        print("do $$ begin if (select remaining from corpus.window_head) < " +
+              str(manifest["admit"]["rows"]) + " then raise exception 'WINDOW_FULL'; end if; end $$;", file=stream)
         print(r"\endif", file=stream)
     print("commit;", file=stream)
     if rotate:
@@ -352,16 +332,10 @@ if __name__ == "__main__":
     prepare.add_argument("--capacity", type=int, default=100_000)
     verify = cli.add_parser("verify")
     verify.add_argument("bundle", type=Path)
-    for name in ("restore-sql", "rotate-sql"):
+    for name in ("restore-clone-sql", "rotate-sql"):
         script = cli.add_parser(name)
         script.add_argument("bundle", type=Path)
         script.add_argument("output", type=Path)
-        if name == "restore-sql":
-            subset = script.add_mutually_exclusive_group()
-            subset.add_argument("--full-clone", action="store_true",
-                                help="Restore the cumulative archive on an offline clone, beyond the distribution limit")
-            subset.add_argument("--round", type=Path, dest="original")
-            subset.add_argument("--samples", type=Path, dest="selection")
     publication = cli.add_parser("publication-input")
     publication.add_argument("bundle", type=Path)
     publication.add_argument("output", type=Path)
@@ -388,10 +362,9 @@ if __name__ == "__main__":
         raise SystemExit(0)
     elif args.command == "publication-input":
         result = publication_input(args.bundle, args.output)
-    elif args.command in ("restore-sql", "rotate-sql"):
+    elif args.command in ("restore-clone-sql", "rotate-sql"):
         with args.output.open("x", encoding="utf8", newline="") as stream:
-            database_script(args.bundle, stream, args.command == "rotate-sql", getattr(args, "original", None),
-                            getattr(args, "selection", None), getattr(args, "full_clone", False))
+            database_script(args.bundle, stream, args.command == "rotate-sql")
         result = {"output": str(args.output)}
     else:
         result = check(args.bundle)

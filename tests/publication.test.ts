@@ -7,20 +7,14 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 
-test('both source folders publish checked and verified rows and drain the manifest during fetch', async t => {
+test('each source exports checked and verified rows in order', async t => {
   const out = await mkdtemp(join(tmpdir(), 'azc-publish-'))
   t.after(() => rm(out, { recursive: true, force: true }))
   const preload = `
-    const drained = new Set()
-    globalThis.fetch = async (input) => {
+    globalThis.fetch = async input => {
       const url = new URL(input)
-      if (url.hostname === 'huggingface.co') {
-        const dataset = url.pathname.split('/').at(-2)
-        return { ok: true, status: 200, text: async () => { drained.add(dataset); return '{}' } }
-      }
       const [, , , , dataset, revision] = url.pathname.split('/')
       const cursor = url.searchParams.get('after')
-      if (!drained.has(dataset)) throw new Error('Manifest body was left pending')
       const row = { id: '1', source_sample_id: '1', source_group_id: 'https://example.org/text',
         text: '橋', initial_reading: 'ハシ', verified_reading: null, verdict: 'correct', proposals: [], task_version: 1, quality_control_version: 'qc' }
       const second = { ...row, id: '3', source_sample_id: '3', state: 'pending', verdict: null, proposals: ['バシ','バシ'] }
@@ -29,9 +23,9 @@ test('both source folders publish checked and verified rows and drain the manife
         items: cursor === null ? [{ ...row, state: 'verified' }] : cursor === '1' ? [] : [second] })
     }
   `
-  await promisify(execFile)(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload),
-    'scripts/prepare-public-diff.mjs', 'https://corpus.example', 'owner/dataset', out])
   for (const slug of ['jawiki', 'real-persona-chat']) {
+    await promisify(execFile)(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload),
+      'scripts/prepare-public-diff.mjs', 'https://corpus.example', slug, join(out, slug)])
     const raw = await readFile(join(out, slug, 'data.jsonl'), 'utf8')
     const rows = raw.trimEnd().split('\n').map(line => JSON.parse(line))
     assert.deepEqual(rows.map(row => [row.source_sample_id, row.status]), [['1', 'verified'], ['3', 'checked']])
@@ -44,7 +38,7 @@ test('both source folders publish checked and verified rows and drain the manife
   }
 })
 
-test('archive publication masks all live keys and only withdraws an explicitly disabled source', async t => {
+test('archive publication masks live keys and requires matching generations', async t => {
   const { writeFile } = await import('node:fs/promises')
   const root = await mkdtemp(join(tmpdir(), 'azc-archive-'))
   t.after(() => rm(root, { recursive: true, force: true }))
@@ -71,19 +65,16 @@ test('archive publication masks all live keys and only withdraws an explicitly d
   const out = join(root, 'public')
   async function run(script: string, dir: string, withArchive = true) {
     return promisify(execFile)(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(script),
-      'scripts/prepare-public-diff.mjs', 'https://corpus.example', 'owner/repo', dir, ...(withArchive ? [archive] : [])])
+      'scripts/prepare-public-diff.mjs', 'https://corpus.example', 'jawiki', dir, ...(withArchive ? [archive] : [])])
   }
-  const result = JSON.parse((await run(preload, out)).stdout)
-  const output = (await readFile(join(out, 'jawiki/data.jsonl'), 'utf8')).trim().split('\n').map(s => JSON.parse(s))
+  await run(preload, out)
+  const output = (await readFile(join(out, 'data.jsonl'), 'utf8')).trim().split('\n').map(s => JSON.parse(s))
   assert.deepEqual(output.map(r => [r.source_sample_id, r.text, r.status]), [['1', '現役', 'verified'], ['3', '橋', 'checked']])
-  assert.deepEqual(result.state.withdrawn, ['real-persona-chat'])
-  assert.doesNotMatch(await readFile(join(out, 'README.md'), 'utf8'), /real-persona-chat\/data\.jsonl/)
   await assert.rejects(run(preload.replace("if (url.searchParams.get('coverage') !== '1')", 'if (false)'), join(root,'unconfigured'), false), /generation/)
   await assert.rejects(run(preload.replaceAll(gen, 'e'.repeat(64)), join(root,'old')), /generation/)
   const switched = preload.replace('next_cursor:null', "next_cursor:url.searchParams.has('after')?null:'1'")
     .replace("generation:'" + gen + "', evidence_epoch", "generation:url.searchParams.has('after')?null:'" + gen + "', evidence_epoch")
   await assert.rejects(run(switched, join(root,'switched')), /generation/)
-  await assert.rejects(run(preload.replace('status:410', 'status:404'), join(root, 'error')), /HTTP 404/)
 })
 
 test('daily rollout accepts old pages only before activation and detects consent changes at upload', async t => {
@@ -103,32 +94,10 @@ test('daily rollout accepts old pages only before activation and detects consent
       'scripts/prepare-public-diff.mjs','https://corpus.example', ...args], { env: {
       ...process.env, CORPUS_PUBLICATION_PROTOCOL:protocol, META:JSON.stringify(meta) } })
   }
-  const legacy = await run('legacy', {}, ['owner/repo', join(dir,'legacy')])
-  await run('legacy', {}, ['--verify-state', JSON.stringify(JSON.parse(legacy.stdout).state)])
-  await assert.rejects(run('window-v1', {}, ['owner/repo',join(dir,'strict')]), /epoch mismatch/)
-  await assert.rejects(run('legacy', {generation:null}, ['owner/repo',join(dir,'partial')]), /epoch mismatch/)
-  const snapshot = await run('window-v1', {generation:null,evidence_epoch:8}, ['owner/repo',join(dir,'new')])
-  await assert.rejects(run('window-v1', {generation:null,evidence_epoch:9}, ['--verify-state',JSON.stringify(JSON.parse(snapshot.stdout).state)]), /changed before upload/)
-})
-
-test('withdrawal recovery rechecks only positively identified sources', async () => {
-  const mock = `
-    globalThis.fetch = async input => {
-      const [, , , , dataset, revision] = new URL(input).pathname.split('/')
-      const code = JSON.parse(process.env.CODES)[dataset]
-      if (code === undefined) throw Error('unexpected probe')
-      return Response.json({status:'withdrawn',dataset,source_revision:revision,
-        generation:null,evidence_epoch:process.env.INVALID ? null : 0}, {status:code})
-    }
-  `
-  async function probe(codes: Record<string,number>, selection='all', invalid='') {
-    const {stdout} = await promisify(execFile)(process.execPath, ['--import','data:text/javascript,' + encodeURIComponent(mock),
-      'scripts/prepare-public-diff.mjs','https://corpus.example','--withdrawals',selection],
-    {env:{...process.env,CODES:JSON.stringify(codes),INVALID:invalid}})
-    return JSON.parse(stdout)
-  }
-  assert.deepEqual(await probe({jawiki:410,'real-persona-chat':404}), ['jawiki'])
-  assert.deepEqual(await probe({jawiki:404,'real-persona-chat':410}), ['real-persona-chat'])
-  assert.deepEqual(await probe({jawiki:200},'jawiki'), [])
-  assert.deepEqual(await probe({jawiki:410},'jawiki','yes'), [])
+  const legacy = await run('legacy', {}, ['jawiki', join(dir,'legacy')])
+  assert.deepEqual(JSON.parse(legacy.stdout), JSON.parse((await run('legacy', {}, ['--policy','jawiki'])).stdout))
+  await assert.rejects(run('window-v1', {}, ['jawiki',join(dir,'strict')]), /epoch mismatch/)
+  await assert.rejects(run('legacy', {generation:null}, ['jawiki',join(dir,'partial')]), /epoch mismatch/)
+  const snapshot = await run('window-v1', {generation:null,evidence_epoch:8}, ['jawiki',join(dir,'new')])
+  assert.notDeepEqual(JSON.parse(snapshot.stdout), JSON.parse((await run('window-v1', {generation:null,evidence_epoch:9}, ['--policy','jawiki'])).stdout))
 })

@@ -98,6 +98,31 @@ class Windows(unittest.TestCase):
                 return stream.getvalue()
             self.assertIn(archived["sample"]["id"], release(dataset))
             self.assertEqual(release(dataset), release(dataset.upper()))
+            # The evaluation importer checks the cold archive before sending a batch.
+            evaluation = root / "evaluation.jsonl"
+            def eval_import(source_number):
+                record = dict(source(source_number), pool="holdout", gold_results=[{"verdict":"correct"}])
+                evaluation.write_text(encode(record) + "\n")
+                mock = root / "evaluation.mjs"
+                mock.write_text("""
+                  globalThis.fetch = async (input, init) => {
+                    const params = JSON.parse(init.body)
+                    if (!new URL(input).pathname.endsWith('/corpus_import') ||
+                        params.p_window !== process.env.DIGEST) throw Error('unexpected import')
+                    return Response.json({inserted:1,unchanged:0})
+                  }
+                """)
+                return subprocess.run(
+                    ["node", "--import", str(mock), "--import", "tsx", "scripts/ops.ts", "import",
+                     dataset.upper(), str(evaluation), str(first)], capture_output=True, text=True,
+                    env={**os.environ, "SUPABASE_URL":"https://example.invalid", "SUPABASE_SECRET_KEY":"fixture",
+                         "DIGEST":hashlib.sha256((first / "manifest.json").read_bytes()).hexdigest()})
+            collision = eval_import(1)
+            self.assertNotEqual(collision.returncode, 0)
+            self.assertIn("IMPORT_CONFLICT", collision.stderr)
+            fresh = eval_import(3)
+            self.assertEqual(fresh.returncode, 0, fresh.stderr)
+            self.assertEqual(json.loads(fresh.stdout)["inserted"], 1)
             write_inventory([])
             ids.write_text("id-1\n")
             for capacity in (1, 2):

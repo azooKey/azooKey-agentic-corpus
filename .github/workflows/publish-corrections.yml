@@ -33,8 +33,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
+      - name: Check source publication policy
+        id: policy
+        env:
+          SOURCE: ${{ matrix.source }}
+        run: |
+          node scripts/prepare-public-diff.mjs "$CORPUS_ORIGIN" --policy "$SOURCE" > "$RUNNER_TEMP/policy.json"
+          echo "withdrawn=$(jq -r .withdrawn "$RUNNER_TEMP/policy.json")" >> "$GITHUB_OUTPUT"
       - name: Read the sealed publication input
-        if: vars.CORPUS_ARCHIVE_SHA256 != ''
+        if: steps.policy.outputs.withdrawn == 'false' && vars.CORPUS_ARCHIVE_SHA256 != ''
         env:
           DIGEST: ${{ vars.CORPUS_ARCHIVE_SHA256 }}
           BUCKET: ${{ vars.CORPUS_ARCHIVE_BUCKET }}
@@ -47,38 +54,13 @@ jobs:
           aws --endpoint-url "https://${ACCOUNT}.r2.cloudflarestorage.com" s3 cp \
             "s3://${BUCKET}/publication/${DIGEST}.jsonl" "$RUNNER_TEMP/archive.jsonl"
           echo "$DIGEST  $RUNNER_TEMP/archive.jsonl" | sha256sum --check
-      - name: Publish this source after rechecking its consent
+      - name: Commit the source snapshot or withdrawal
         env:
-          SOURCE: ${{ matrix.source }}
-          ARCHIVE_DIGEST: ${{ vars.CORPUS_ARCHIVE_SHA256 }}
           HF_OIDC_RESOURCE: datasets/Miwa-Keita/azooKey-agentic-corpus
         run: |
           python -m venv "$RUNNER_TEMP/hf"
           source "$RUNNER_TEMP/hf/bin/activate"
           pip install 'huggingface_hub==1.19.0'
           args=()
-          if [[ -n "$ARCHIVE_DIGEST" ]]; then args+=(--archive "$RUNNER_TEMP/archive.jsonl"); fi
-          python scripts/publish-corrections.py --source "$SOURCE" "${args[@]}"
-
-  withdrawals:
-    needs: publish
-    if: failure() && needs.publish.result == 'failure'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      HF_DATASET: Miwa-Keita/azooKey-agentic-corpus
-      CORPUS_ORIGIN: https://corpus.azookey.com
-      HF_OIDC_RESOURCE: datasets/Miwa-Keita/azooKey-agentic-corpus
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-      - name: Apply confirmed withdrawals independently of snapshot availability
-        run: |
-          python -m venv "$RUNNER_TEMP/hf"
-          source "$RUNNER_TEMP/hf/bin/activate"
-          pip install 'huggingface_hub==1.19.0'
-          python scripts/publish-corrections.py --withdrawals
+          if [[ -f "$RUNNER_TEMP/archive.jsonl" ]]; then args+=(--archive "$RUNNER_TEMP/archive.jsonl"); fi
+          python scripts/publish-corrections.py "$RUNNER_TEMP/policy.json" "${args[@]}"

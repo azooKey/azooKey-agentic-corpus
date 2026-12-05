@@ -52,6 +52,6 @@ from (select (record->'sample'->>'dataset_revision_id')::uuid dataset_id, count(
       from retiring group by 1) delta where t.dataset_id = delta.dataset_id;
 delete from corpus.public_stats_projected where sample_id in (select id from retiring);
 delete from corpus.public_stats_dirty where sample_id in (select id from retiring);
-insert into corpus.window_head(singleton, digest, reserved_admissions, remaining)
-select true, digest, admissions, capacity - (select count(*) from corpus.samples where pool in ('priority','random'))
-from rotation on conflict (singleton) do update set digest = excluded.digest, reserved_admissions = excluded.reserved_admissions, remaining = excluded.remaining;
+insert into corpus.window_head(singleton, digest, remaining)
+select true, digest, capacity - (select count(*) from corpus.samples where pool in ('priority','random'))
+from rotation on conflict (singleton) do update set digest = excluded.digest, remaining = excluded.remaining;

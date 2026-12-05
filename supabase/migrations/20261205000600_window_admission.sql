@@ -1,13 +1,18 @@
 alter function public.corpus_import(uuid,jsonb) set schema corpus;
 revoke all on function corpus.corpus_import(uuid,jsonb) from service_role;
 
-create function public.corpus_import(p_dataset uuid, p_samples jsonb) returns jsonb
+create function public.corpus_import(p_dataset uuid, p_samples jsonb, p_window text default null) returns jsonb
 language plpgsql security definer set search_path = pg_catalog as $$
 begin
   lock table corpus.window_head in share mode;
   if exists(select from corpus.window_head) and exists (
     select from jsonb_array_elements(p_samples) item where coalesce(item->>'pool','') not in ('gold','holdout')
   ) then perform corpus.fail('WINDOW_REQUIRED'); end if;
+  -- The operator checks evaluation keys against this immutable archive offline.
+  -- Holding the head lock ensures a new retirement cannot invalidate that check.
+  if (select digest from corpus.window_head where singleton) is distinct from p_window then
+    perform corpus.fail('IMPORT_ARCHIVE_REQUIRED');
+  end if;
   return corpus.corpus_import(p_dataset,p_samples);
 end;
 $$;
@@ -36,5 +41,5 @@ begin
   return imported;
 end;
 $$;
-revoke all on function public.corpus_import(uuid,jsonb), public.corpus_window_import(text,uuid,jsonb) from public,anon,authenticated;
-grant execute on function public.corpus_import(uuid,jsonb), public.corpus_window_import(text,uuid,jsonb) to service_role;
+revoke all on function public.corpus_import(uuid,jsonb,text), public.corpus_window_import(text,uuid,jsonb) from public,anon,authenticated;
+grant execute on function public.corpus_import(uuid,jsonb,text), public.corpus_window_import(text,uuid,jsonb) to service_role;

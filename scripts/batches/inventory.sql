@@ -1,3 +1,4 @@
+set time zone 'UTC';
 -- One snapshot for records and sentinel, without materializing the evidence twice.
 select record from corpus.window_inventory
 union all

@@ -42,7 +42,7 @@ const usage = `Usage: npm run ops -- <command>
   datasets
   register <dataset.json>
   policy <dataset-uuid> <policy.json>
-  import <dataset-uuid> <samples.jsonl>
+  import <dataset-uuid> <samples.jsonl> [window-directory]
   import-window <bundle-directory>
   queue <dataset-uuid> [after-sample-uuid]
   task-settings <task-type> <version> <settings.json>
@@ -132,6 +132,47 @@ async function importSamples(rpc: Rpc, dataset: string, path: string, window?: {
   }
   await flush()
   return { inserted, unchanged }
+}
+
+// Evaluation imports are occasional. Compare only their requested keys locally
+// instead of retaining a permanent index of every retired sample in Supabase.
+async function importEvaluation(rpc: Rpc, dataset: string, path: string, directory: string) {
+  const manifest = await readFile(join(directory, 'manifest.json'))
+  const expectedHash = z.string().regex(/^[a-f0-9]{64}$/).parse(JSON.parse(manifest.toString()).archive.sha256)
+  const digest = createHash('sha256').update(manifest).digest('hex')
+  const samples = []
+  const key = (id: string, task: string, version: number) => JSON.stringify([id, task, version])
+  const requested = new Set<string>()
+  const datasetId = dataset.toLowerCase()
+  for await (const { value } of jsonLines(path)) {
+    const sample = normalizeSample(value)
+    if (!['gold', 'holdout'].includes(sample.pool)) throw new Error('Use import-window for ordinary samples')
+    requested.add(key(sample.source_id, sample.task_type, sample.task_version))
+    samples.push(sample)
+  }
+  const archive = createReadStream(join(directory, 'archive.jsonl'))
+  const hash = createHash('sha256')
+  archive.on('data', chunk => hash.update(chunk))
+  try {
+    for await (const line of createInterface({ input: archive, crlfDelay: Infinity })) {
+      const { sample } = JSON.parse(line)
+      if (sample.dataset_revision_id === datasetId && requested.has(key(sample.source_id, sample.task_type, sample.task_version))) {
+        throw new Error('IMPORT_CONFLICT: ' + sample.source_id)
+      }
+    }
+  } finally {
+    archive.destroy()
+  }
+  if (hash.digest('hex') !== expectedHash) throw new Error('Archive checksum mismatch')
+  const totals = { inserted: 0, unchanged: 0 }
+  for (let i = 0; i < samples.length; i += 100) {
+    const batch = await rpc<typeof totals>('import', {
+      p_dataset: dataset, p_window: digest, p_samples: samples.slice(i, i + 100),
+    })
+    totals.inserted += batch.inserted
+    totals.unchanged += batch.unchanged
+  }
+  return totals
 }
 
 async function importWindow(rpc: Rpc, directory: string) {
@@ -250,9 +291,9 @@ async function main(args: string[]) {
     datasets: 0, register: 1, policy: 2, import: 2, 'import-window': 1, queue: 1, inspect: 1, review: 1,
     reputation: 1, disable: 2, 'task-settings': 3, 'holdout-inputs': 1, evaluate: 2, release: 4, 'publish-link': 3,
   }
-  const releaseWithArchive = command === 'release' && args.length === 6
+  const withArchive = (command === 'release' && args.length === 6) || (command === 'import' && args.length === 4)
   const validQueueCursor = command === 'queue' && args.length === 3
-  if (!Object.hasOwn(argumentCounts, command) || (!validQueueCursor && !releaseWithArchive && args.length !== argumentCounts[command] + 1)) {
+  if (!Object.hasOwn(argumentCounts, command) || (!validQueueCursor && !withArchive && args.length !== argumentCounts[command] + 1)) {
     throw new Error(usage)
   }
   const rpc = operatorRpc()
@@ -262,7 +303,7 @@ async function main(args: string[]) {
     case 'register': return rpc('dataset_register', { p_dataset: datasetShape.parse(await load(first)) })
     case 'policy': return rpc('dataset_policy', { p_dataset: id(), p_policy: policyShape.parse(await load(second)) })
     case 'import-window': return importWindow(rpc, first)
-    case 'import': return importSamples(rpc, id(), second)
+    case 'import': return third ? importEvaluation(rpc, id(), second, third) : importSamples(rpc, id(), second)
     case 'queue': return rpc('review_queue', { p_dataset: id(), p_limit: 100,
       p_after: second ? sampleId.parse(second) : null })
     case 'task-settings': return rpc('task_settings', { p_type: capability.shape.task_type.parse(first),

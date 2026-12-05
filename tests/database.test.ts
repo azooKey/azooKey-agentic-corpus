@@ -944,7 +944,7 @@ test('batch inventory carries unfinished work and restores published readings an
   const sql = await readFile('scripts/batches/inventory.sql', 'utf8')
   type Inventory = { record: { finished?: boolean; inventory_version?: number; rows?: number; evidence?: unknown } }
   async function inventory() {
-    const rows = (await pg.query<Inventory>(sql)).rows.map(r => r.record)
+    const rows = ((await pg.exec(sql)).at(-1)!.rows as Inventory[]).map(r => r.record)
     assert.equal(rows.find(row => row.inventory_version)?.rows, 1)
     return rows.find(row => 'finished' in row)!
   }
@@ -975,7 +975,7 @@ test('batch inventory carries unfinished work and restores published readings an
   await pg.exec('begin; create temp table restore_records (record jsonb not null) on commit drop')
   await pg.query('insert into restore_records values ($1)', [entry])
   // The in-memory clone retains shared leases, submissions, accounts and consent.
-  await pg.exec("create temp table rotation as select repeat('1',64) digest,null::text parent,1 as capacity,0 admissions,true as full_restore, false as full_clone")
+  await pg.exec("create temp table rotation as select repeat('1',64) digest,null::text parent,1 as capacity,true as full_clone")
   await pg.exec(await readFile('scripts/batches/lock.sql', 'utf8'))
   await pg.exec(await readFile('scripts/batches/lock-retiring.sql', 'utf8'))
   await pg.exec(await readFile('scripts/batches/retire.sql', 'utf8'))
@@ -1001,7 +1001,7 @@ test('batch inventory carries unfinished work and restores published readings an
     assert.deepEqual(await rpc('release_page', dataset, version, 0), original.get(mode))
   }
   await pg.exec('savepoint partial_restore')
-  await pg.exec("update rotation set full_restore=false; update release_archive_header set mode='training'")
+  await pg.exec("update rotation set full_clone=false; update release_archive_header set mode='training'")
   await pg.exec(await readFile('scripts/batches/restore.sql', 'utf8'))
   assert.equal((await rpc<{rows: number}>('release_create', dataset, 'overlap', 'training')).rows, 1)
   const corrected = await rpc<{result: unknown; operator_review_id: string; annotation_ids: string[]}>(
@@ -1017,7 +1017,7 @@ test('batch inventory carries unfinished work and restores published readings an
   // sample received a newer decision. Only its immutable sample row should match.
   await refresh()
   const afterCorrection = { published: await page(), credit: await me(), history: await history() }
-  await pg.exec('drop table revoked_work; update rotation set full_restore=true; savepoint mismatched_sample')
+  await pg.exec('drop table revoked_work; update rotation set full_clone=true; savepoint mismatched_sample')
   await pg.exec("update restore_records set record=jsonb_set(record,'{sample,input,text}',to_jsonb('other'::text))")
   await assert.rejects(pg.exec(await readFile('scripts/batches/restore.sql', 'utf8')), /identity mismatch/)
   await pg.exec('rollback to mismatched_sample')
@@ -1027,14 +1027,11 @@ test('batch inventory carries unfinished work and restores published readings an
   assert.deepEqual((await pg.query('select id from corpus.operator_reviews')).rows, [{id:corrected.operator_review_id}])
   await pg.exec('rollback to partial_restore')
   await pg.exec('savepoint restore_full')
-  await pg.exec('update rotation set full_restore=false; update corpus.window_head set reserved_admissions=remaining')
+  await pg.exec('update rotation set full_clone=false; update corpus.window_head set remaining=0')
   await assert.rejects(pg.exec(await readFile('scripts/batches/restore.sql','utf8')), /WINDOW_FULL/)
   await pg.exec('rollback to restore_full')
   await pg.exec('savepoint clone_full')
   await rpc('window_import', '1'.repeat(64), dataset, [{...sample,source_id:'active-new'}])
-  await pg.exec('savepoint distribution_limit')
-  await assert.rejects(pg.exec(await readFile('scripts/batches/restore.sql', 'utf8')), /WINDOW_FULL/)
-  await pg.exec('rollback to distribution_limit; update rotation set full_clone=true')
   await pg.exec(await readFile('scripts/batches/restore.sql', 'utf8'))
   assert.equal((await pg.query('select id from corpus.samples')).rows.length, 2)
   assert.equal((await pg.query('select digest from corpus.window_head')).rows.length, 0)
@@ -1080,7 +1077,7 @@ test('window admission preserves live leases, reserves carryover capacity and is
   await pg.query('select corpus.refresh_public_stats_projection(100,100)')
   await pg.exec('begin')
   await pg.exec('create temp table restore_records(record jsonb)')
-  await pg.query('create temp table rotation as select $1::text digest, null::text parent, 2 capacity,1 admissions', [digest])
+  await pg.query('create temp table rotation as select $1::text digest, null::text parent, 2 capacity', [digest])
   await pg.exec(await readFile('scripts/batches/lock.sql', 'utf8'))
   await pg.exec(await readFile('scripts/batches/lock-retiring.sql', 'utf8'))
   await pg.exec(await readFile('scripts/batches/retire.sql', 'utf8'))
@@ -1095,14 +1092,16 @@ test('window admission preserves live leases, reserves carryover capacity and is
   await submit(db, owner, lease, randomUUID(), resultsFor(lease, { verdict: 'correct' }))
   await pg.query('select corpus.refresh_public_stats_projection(100,100)')
   type Record = { record: { sample?: { id: string }; finished?: boolean } }
-  const status = async () => (await pg.query<Record>(sql)).rows.find(row => row.record.sample?.id === lease.items[0].sample_id)!.record
+  const status = async () => ((await pg.exec(sql)).at(-1)!.rows as Record[]).find(row => row.record.sample?.id === lease.items[0].sample_id)!.record
   // This fixture requests a second opinion on every unchanged reading.
   assert.equal((await status()).finished, false)
   await pg.query('delete from corpus.work_items where round = 1 and completed_by is null')
   assert.equal((await status()).finished, true)
   await rpc('dataset_policy', dataset, { ...approved, paused: true })
   for (const pool of ['gold','holdout']) {
-    assert.deepEqual(await rpc('import', dataset, [{...template, pool, source_id: pool, gold_results:[{verdict:'correct'}]}]),
+    const evaluation = [{...template, pool, source_id: pool, gold_results:[{verdict:'correct'}]}]
+    await assert.rejects(rpc('import', dataset, evaluation), /IMPORT_ARCHIVE_REQUIRED/)
+    assert.deepEqual(await rpc('import', dataset, evaluation, digest),
       { inserted: 1, unchanged: 0 })
   }
   assert.equal((await pg.query<{remaining:number}>('select remaining from corpus.window_head')).rows[0].remaining, 0)

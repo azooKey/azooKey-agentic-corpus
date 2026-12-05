@@ -1,17 +1,17 @@
--- Executed inside the restore-sql transaction. Shared submission, lease and
+-- Used by planned reopens and full clone restores. Shared submission, lease and
 -- participant identities come from the same database lineage as the archive.
 do $$
 begin
   if exists(select from corpus.window_head where digest <> (select digest from rotation))
     then raise exception 'Restore bundle does not match retired history'; end if;
-  if not (select full_restore from rotation) and not exists(select from corpus.window_head)
+  if not (select full_clone from rotation) and not exists(select from corpus.window_head)
     then raise exception 'Partial restore requires an active window'; end if;
   if exists (
     select from restore_records b left join corpus.dataset_revisions d
       on d.id = (b.record->'sample'->>'dataset_revision_id')::uuid
     where d.slug is distinct from b.record->>'dataset' or d.revision is distinct from b.record->>'revision'
   ) then raise exception 'Archive dataset identity mismatch'; end if;
-  if (select full_restore from rotation) then
+  if (select full_clone from rotation) then
     -- The cumulative archive can still contain samples reopened in this window.
     -- Keep all live decisions, reviews, and projections for identical samples.
     if exists (
@@ -20,9 +20,9 @@ begin
     ) then raise exception 'Restored sample identity mismatch'; end if;
     delete from restore_records b using corpus.samples s where s.id=(b.record->'sample'->>'id')::uuid;
   end if;
-  if not (select full_restore and full_clone from rotation) and
+  if not (select full_clone from rotation) and
       (select count(*) from restore_records) > (
-        select remaining - case when (select full_restore from rotation) then 0 else reserved_admissions end
+        select remaining
         from corpus.window_head where singleton
       ) then raise exception 'WINDOW_FULL'; end if;
   -- Invalidation advances this row before scanning annotations. Serialize the
@@ -87,7 +87,7 @@ delete from corpus.window_history where id in (
 );
 -- Partial reopening keeps the archive lineage and reserves the added hot rows.
 update corpus.window_head set remaining = remaining - (select count(*) from restore_records)
-where not (select full_restore from rotation);
+where not (select full_clone from rotation);
 update corpus.evidence_epoch set version=version+1
-where not (select full_restore from rotation) and exists(select from restore_records);
-delete from corpus.window_head where (select full_restore from rotation);
+where not (select full_clone from rotation) and exists(select from restore_records);
+delete from corpus.window_head where (select full_clone from rotation);

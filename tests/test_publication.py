@@ -1,13 +1,13 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
-import os
 import unittest
 from unittest.mock import patch
 
-from huggingface_hub import CommitOperationAdd, CommitOperationDelete
+from huggingface_hub import CommitOperationDelete
 
 spec = importlib.util.spec_from_file_location("publication", "scripts/publish-corrections.py")
 publication = importlib.util.module_from_spec(spec)
@@ -15,95 +15,75 @@ spec.loader.exec_module(publication)
 
 
 class Publication(unittest.TestCase):
-    def test_commit_deletes_only_reconfirmed_files_and_keeps_other_source_on_card(self):
-        files = ["README.md", "data.jsonl", "jawiki/data.jsonl", "jawiki/manifest.json",
-                 "real-persona-chat/data.jsonl", "real-persona-chat/manifest.json"]
-        real_publisher = publication.publisher
-
-        def publisher(command, arg):
-            if command == "--available-card":
-                return real_publisher(command, arg)
-            return '["jawiki","real-persona-chat"]' if arg == "all" else '["jawiki"]'
-
-        with patch.dict(os.environ, HF_DATASET="test/corpus", CORPUS_ORIGIN="https://corpus.invalid"), \
-                patch.object(publication, "HfApi") as hub, patch.object(publication, "publisher", side_effect=publisher):
-            api = hub.return_value
-            api.repo_info.return_value.sha = "snapshot"
-            api.list_repo_files.return_value = files
-            publication.publish_withdrawals()
-            commit = api.create_commit.call_args.kwargs
-            self.assertEqual(commit["parent_commit"], "snapshot")
-            self.assertEqual({op.path_in_repo for op in commit["operations"] if isinstance(op, CommitOperationDelete)},
-                             {"jawiki/data.jsonl", "jawiki/manifest.json", "data.jsonl"})
-            card, = (op for op in commit["operations"] if isinstance(op, CommitOperationAdd))
-            self.assertEqual(card.path_in_repo, "README.md")
-            self.assertNotIn(b"jawiki/data.jsonl", card.path_or_fileobj)
-            self.assertIn(b"real-persona-chat/data.jsonl", card.path_or_fileobj)
-
-    def test_reinstated_permission_cancels_commit(self):
-        with patch.dict(os.environ, HF_DATASET="test/corpus"), patch.object(publication, "HfApi") as hub, \
-                patch.object(publication, "publisher", side_effect=['["jawiki"]', '[]']):
-            publication.publish_withdrawals()
-            hub.return_value.create_commit.assert_not_called()
-
-    def test_consent_revocation_publishes_while_sibling_export_is_unavailable(self):
-        # Keep an in-memory HF tree across daily runs. Use the real generator and
-        # pre-upload verifier with HTTP fixtures, including stale consent at verification.
+    def test_daily_commits(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(publication, "HfApi") as hub:
             root = Path(tmp)
-            preload = root / "fetch.mjs"
-            preload.write_text("""
-              import {readFileSync} from 'node:fs'
+            mock = root / "fetch.mjs"
+            mock.write_text("""
               globalThis.fetch = async input => {
-                const url = new URL(input)
-                if (url.hostname === 'huggingface.co') {
-                  const tree = JSON.parse(readFileSync(process.env.TREE))
-                  const path = url.pathname.split('/').slice(-2).join('/')
-                  return new Response(tree[path] ?? '', {status:path in tree ? 200 : 404})
-                }
-                const [, , , , dataset, revision] = url.pathname.split('/')
-                if (dataset === 'real-persona-chat') return new Response('', {status:404})
-                const previous = process.env.DAY === '1'
-                const epoch = !process.env.CORPUS_HF_COMMIT && process.env.STALE ? 3 : Number(process.env.DAY)
-                return Response.json({dataset,source_revision:revision,generation:null,evidence_epoch:epoch,
-                  next_cursor:null,name:'fixture',source_url:'https://example.org',license:'CC0',attribution:'test',
-                  items:[{id:'1',source_sample_id:'a',source_group_id:'https://example.org/a',task_version:1,
-                    text:'橋',initial_reading:'ハシ',state:'pending',verdict:null,quality_control_version:'1',
-                    proposals:previous ? ['バシ'] : []}]})
+                const [, , , , dataset, revision] = new URL(input).pathname.split('/')
+                const code = Number(dataset === 'jawiki' ? process.env.WIKI : process.env.CHAT)
+                const meta = {dataset,source_revision:revision,generation:null,evidence_epoch:Number(process.env.EPOCH)}
+                if (code !== 200) return Response.json({...meta,status:'withdrawn'}, {status:code})
+                return Response.json({...meta,next_cursor:null,name:'fixture',source_url:'https://example.org',
+                  license:'CC0',attribution:'test',items:[{id:'1',source_sample_id:'a',task_version:1,
+                  source_group_id:'https://example.org/a',text:'橋',initial_reading:'ハシ',state:'pending',
+                  verdict:null,quality_control_version:'1',proposals:meta.evidence_epoch === 1 ? ['バシ'] : []}]})
               }
             """)
-            sibling = "real-persona-chat/data.jsonl"
-            tree = {sibling:"unchanged", "real-persona-chat/manifest.json":"unchanged"}
-            tree_file = root / "tree"
+            tree = root / "tree"
+            tree.mkdir()
             api = hub.return_value
-            api.repo_info.return_value.sha = "head-0"
-            api.list_repo_files.side_effect = lambda *args, **kwargs: list(tree)
+            api.repo_info.return_value.sha = "head"
+            api.list_repo_files.side_effect = lambda *a, **kw: [p.relative_to(tree).as_posix()
+                                                                 for p in tree.rglob("*") if p.is_file()]
+            api.hf_hub_download.side_effect = lambda **kw: tree / kw["filename"]
 
-            def commit(**kwargs):
-                self.assertEqual(kwargs["parent_commit"], api.repo_info.return_value.sha)
-                for op in kwargs["operations"]:
-                    self.assertIsInstance(op, CommitOperationAdd)
-                    tree[op.path_in_repo] = Path(op.path_or_fileobj).read_text()
-                api.repo_info.return_value.sha += "-new"
-                tree_file.write_text(json.dumps(tree))
+            def commit(**kw):
+                self.assertEqual(kw["parent_commit"], api.repo_info.return_value.sha)
+                for op in kw["operations"]:
+                    path = tree / op.path_in_repo
+                    if isinstance(op, CommitOperationDelete):
+                        path.unlink()
+                    else:
+                        path.parent.mkdir(exist_ok=True)
+                        with op.as_file() as stream:
+                            path.write_bytes(stream.read())
+                api.repo_info.return_value.sha += "-next"
 
             api.create_commit.side_effect = commit
-            tree_file.write_text(json.dumps(tree))
+            def publish(slug, archive=None):
+                decision = json.loads(publication.publisher("--policy", slug))
+                publication.publish_source(decision, archive)
+
             with patch.dict(os.environ, HF_DATASET="test/repo", CORPUS_ORIGIN="https://corpus.invalid",
-                            CORPUS_PUBLICATION_PROTOCOL="window-v1", TREE=str(tree_file),
-                            NODE_OPTIONS=f"--import={preload.as_uri()}", DAY="1"):
-                publication.publish_source("jawiki")
-                data = "jawiki/data.jsonl"
-                self.assertEqual(json.loads(tree[data])["proposed_readings"], ["バシ"])
-                with patch.dict(os.environ, DAY="2"):
+                            CORPUS_PUBLICATION_PROTOCOL="window-v1", NODE_OPTIONS=f"--import={mock.as_uri()}",
+                            WIKI="200", CHAT="200", EPOCH="1"):
+                publish("jawiki")
+                publish("real-persona-chat")
+                data = tree / "jawiki/data.jsonl"
+                manifest = json.loads((tree / "jawiki/manifest.json").read_text())
+                self.assertNotIn("readme_sha256", manifest)
+                self.assertEqual(json.loads(data.read_text())["proposed_readings"], ["バシ"])
+                data.unlink()
+                publish("jawiki")
+                self.assertTrue(data.exists())
+                publish("jawiki")
+                self.assertEqual(api.create_commit.call_count, 3)
+                with patch.dict(os.environ, CHAT="404", EPOCH="2"):
                     with self.assertRaises(subprocess.CalledProcessError):
-                        publication.publish_source("real-persona-chat")
-                    with patch.dict(os.environ, STALE="1"), self.assertRaises(subprocess.CalledProcessError):
-                        publication.publish_source("jawiki")
-                    self.assertEqual(api.create_commit.call_count, 1)
-                    publication.publish_source("jawiki")
-                self.assertEqual(json.loads(tree[data])["proposed_readings"], [])
-                self.assertIsNone(json.loads(tree[data])["reading"])
-                self.assertEqual(tree[sibling], "unchanged")
-                self.assertIn(sibling, tree["README.md"])
-                self.assertEqual(api.create_commit.call_count, 2)
+                        publish("real-persona-chat")
+                    # Permission changes as the large-file transfer completes.
+                    api.preupload_lfs_files.side_effect = lambda **kw: os.environ.update(EPOCH="3")
+                    with self.assertRaisesRegex(ValueError, "before commit"):
+                        publish("jawiki")
+                    self.assertEqual(api.create_commit.call_count, 3)
+                    api.preupload_lfs_files.side_effect = None
+                    publish("jawiki")
+                    self.assertEqual(json.loads(data.read_text())["proposed_readings"], [])
+                    self.assertIn("real-persona-chat/data.jsonl", (tree / "README.md").read_text())
+                    with patch.dict(os.environ, WIKI="410"):
+                        publish("jawiki", str(root / "unavailable-archive"))
+                    self.assertFalse(data.exists())
+                    self.assertNotIn("jawiki/data.jsonl", (tree / "README.md").read_text())
+                    self.assertTrue((tree / "real-persona-chat/data.jsonl").is_file())
