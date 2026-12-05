@@ -87,3 +87,52 @@ test('archive publication masks all live keys and only withdraws an explicitly d
   await assert.rejects(run(switched, join(root,'switched')), /generation/)
   await assert.rejects(run(preload.replace('status:410', 'status:404'), join(root, 'error')), /HTTP 404/)
 })
+
+test('daily rollout accepts old pages only before activation and detects consent changes at upload', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'azc-rollout-'))
+  t.after(() => rm(dir, { recursive:true, force:true }))
+  const stateFile = join(dir, 'state')
+  const mock = `
+    globalThis.fetch = async input => {
+      const url = new URL(input)
+      if (url.hostname === 'huggingface.co') return Response.json({})
+      const [, , , , dataset, revision] = url.pathname.split('/')
+      return Response.json({dataset,source_revision:revision,next_cursor:null,name:'name',
+        source_url:'https://example.org', license:'CC0',attribution:'fixture',items:[],...JSON.parse(process.env.META)})
+    }
+  `
+  function run(protocol: string, meta: unknown, args: string[]) {
+    return promisify(execFile)(process.execPath, ['--import','data:text/javascript,' + encodeURIComponent(mock),
+      'scripts/prepare-public-diff.mjs','https://corpus.example', ...args], { env: {
+      ...process.env, GITHUB_OUTPUT:stateFile, CORPUS_PUBLICATION_PROTOCOL:protocol, META:JSON.stringify(meta) } })
+  }
+  const state = async () => (await readFile(stateFile,'utf8')).match(/^state=(.*)$/gm)!.at(-1)!.slice(6)
+  await run('legacy', {}, ['owner/repo', join(dir,'legacy')])
+  await run('legacy', {}, ['--verify-state', await state()])
+  await assert.rejects(run('window-v1', {}, ['owner/repo',join(dir,'strict')]), /epoch mismatch/)
+  await assert.rejects(run('legacy', {generation:null}, ['owner/repo',join(dir,'partial')]), /epoch mismatch/)
+  await run('window-v1', {generation:null,evidence_epoch:8}, ['owner/repo',join(dir,'new')])
+  await assert.rejects(run('window-v1', {generation:null,evidence_epoch:9}, ['--verify-state',await state()]), /changed before upload/)
+})
+
+test('withdrawal recovery rechecks only positively identified sources', async () => {
+  const mock = `
+    globalThis.fetch = async input => {
+      const [, , , , dataset, revision] = new URL(input).pathname.split('/')
+      const code = JSON.parse(process.env.CODES)[dataset]
+      if (code === undefined) throw Error('unexpected probe')
+      return Response.json({status:'withdrawn',dataset,source_revision:revision,
+        generation:null,evidence_epoch:process.env.INVALID ? null : 0}, {status:code})
+    }
+  `
+  async function probe(codes: Record<string,number>, selection='all', invalid='') {
+    const {stdout} = await promisify(execFile)(process.execPath, ['--import','data:text/javascript,' + encodeURIComponent(mock),
+      'scripts/prepare-public-diff.mjs','https://corpus.example','--withdrawals',selection],
+    {env:{...process.env,CODES:JSON.stringify(codes),INVALID:invalid}})
+    return JSON.parse(stdout)
+  }
+  assert.deepEqual(await probe({jawiki:410,'real-persona-chat':404}), ['jawiki'])
+  assert.deepEqual(await probe({jawiki:404,'real-persona-chat':410}), ['real-persona-chat'])
+  assert.deepEqual(await probe({jawiki:200},'jawiki'), [])
+  assert.deepEqual(await probe({jawiki:410},'jawiki','yes'), [])
+})

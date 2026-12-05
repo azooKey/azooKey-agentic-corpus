@@ -6,8 +6,12 @@ begin
     then raise exception 'Restore bundle does not match retired history'; end if;
   if not (select full_restore from rotation) and not exists(select from corpus.window_head)
     then raise exception 'Partial restore requires an active window'; end if;
-  if (select count(*) from restore_records) > (select remaining from corpus.window_head where singleton)
+  if (select count(*) from restore_records) > (select remaining - case when (select full_restore from rotation) then 0 else reserved_admissions end
+      from corpus.window_head where singleton)
     then raise exception 'WINDOW_FULL'; end if;
+  -- Invalidation advances this row before scanning annotations. Serialize the
+  -- restore with that scan while leaving participant authentication available.
+  perform 1 from corpus.evidence_epoch where singleton for update;
   if exists (
     select from restore_records b left join corpus.dataset_revisions d
       on d.id = (b.record->'sample'->>'dataset_revision_id')::uuid

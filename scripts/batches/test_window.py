@@ -1,10 +1,13 @@
 import hashlib
+import io
 import json
+import os
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
 
-from window import check, encode, plan, publication_input, rows
+from window import check, encode, plan, publication_input, release_sql, rows
 
 
 def source(n):
@@ -67,3 +70,62 @@ class Windows(unittest.TestCase):
             live.write_text("")
             with self.assertRaisesRegex(ValueError, "Incomplete inventory"):
                 plan(live, sources, root / "truncated", None, 3)
+
+    def test_restore_reserves_capacity_across_generations(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            live, sources, ids = (root / name for name in ("live", "sources", "ids"))
+            sources.write_text(encode([{"dataset":"dialogue","revision":"1","path":"candidates"}]))
+            (root / "candidates").write_text(encode(source(2)) + "\n")
+            dataset = "abcdef12-0000-4000-8000-123456789abc"
+            archived = inventory(1, True)
+            archived["sample"]["dataset_revision_id"] = dataset
+            archived["evidence"]["resolution"]["state"] = "verified"
+
+            def write_inventory(records):
+                trailer = {"inventory_version":1,"rows":len(records)}
+                live.write_text("".join(encode(r) + "\n" for r in [*records, trailer]))
+
+            # Archive an old record while the new source is still unavailable.
+            empty = root / "empty"
+            empty.write_text("[]")
+            write_inventory([archived])
+            first = root / "one"
+            plan(live, empty, first, None, 1)
+            def release(arg):
+                stream = io.StringIO()
+                release_sql(first, arg, "training", stream)
+                return stream.getvalue()
+            self.assertIn(archived["sample"]["id"], release(dataset))
+            self.assertEqual(release(dataset), release(dataset.upper()))
+            write_inventory([])
+            ids.write_text("id-1\n")
+            for capacity in (1, 2):
+                second = root / f"two-{capacity}"
+                m = plan(live, sources, second, first, capacity, ids)
+                self.assertEqual((m["restore"]["rows"], m["admit"]["rows"]), (1, capacity-1))
+                # Exercise the operator entry point using the actual v2 manifest.
+                mock = root / "operator.mjs"
+                mock.write_text("""
+                  globalThis.fetch = async input => {
+                    const path = new URL(input).pathname
+                    if (path.endsWith('/corpus_dataset_list'))
+                      return Response.json([{slug:'dialogue',revision:'1',id:'fixture'}])
+                    if (path.endsWith('/corpus_window_import')) return Response.json({inserted:1,unchanged:0})
+                    throw Error('Unexpected RPC ' + path)
+                  }
+                """)
+                imported = subprocess.check_output(
+                    ["node", "--import", str(mock), "--import", "tsx", "scripts/ops.ts", "import-window", str(second)],
+                    env={**os.environ, "SUPABASE_URL":"https://example.invalid","SUPABASE_SECRET_KEY":"fixture"},
+                    text=True)
+                self.assertEqual(json.loads(imported)["inserted"], capacity-1)
+                with self.assertRaisesRegex(ValueError, "Missing sample"):
+                    plan(live, sources, root / "missing", second, capacity)
+                write_inventory([archived] + ([inventory(2, False)] if capacity == 2 else []))
+                third = plan(live, sources, root / f"three-{capacity}", second, capacity, ids)
+                self.assertEqual((third["carry"]["rows"], third["restore"]["rows"]), (capacity, 0))
+                write_inventory([])
+            ids.write_text("missing")
+            with self.assertRaisesRegex(ValueError, "Unknown sample"):
+                plan(live, sources, root / "unknown", first, 1, ids)

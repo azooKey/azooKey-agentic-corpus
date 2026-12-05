@@ -19,5 +19,11 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: python3 -m unittest discover -s scripts/batches
+      - name: Check withdrawal-only Hugging Face commits
+        run: |
+          python3 -m venv "$RUNNER_TEMP/hf-tests"
+          source "$RUNNER_TEMP/hf-tests/bin/activate"
+          pip install 'huggingface_hub==1.19.0'
+          python -m unittest discover -s tests
       - run: npm test
       - run: npm run build

@@ -18,6 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      CORPUS_PUBLICATION_PROTOCOL: ${{ vars.CORPUS_PUBLICATION_PROTOCOL || 'legacy' }}
       HF_DATASET: Miwa-Keita/azooKey-agentic-corpus
       CORPUS_ORIGIN: https://corpus.azookey.com
     steps:
@@ -71,3 +72,26 @@ jobs:
           node scripts/prepare-public-diff.mjs "$CORPUS_ORIGIN" --verify-state "$PUBLICATION_STATE"
           hf upload "$HF_DATASET" "$RUNNER_TEMP/corpus-diff" . --repo-type dataset \
             "${args[@]}" --commit-message 'Update reading corrections'
+
+  withdrawals:
+    needs: publish
+    if: failure() && needs.publish.result == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      HF_DATASET: Miwa-Keita/azooKey-agentic-corpus
+      CORPUS_ORIGIN: https://corpus.azookey.com
+      HF_OIDC_RESOURCE: datasets/Miwa-Keita/azooKey-agentic-corpus
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - name: Apply confirmed withdrawals independently of snapshot availability
+        run: |
+          python -m venv "$RUNNER_TEMP/hf"
+          source "$RUNNER_TEMP/hf/bin/activate"
+          pip install 'huggingface_hub==1.19.0'
+          python scripts/publish-withdrawals.py

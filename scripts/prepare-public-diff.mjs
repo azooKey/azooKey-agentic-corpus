@@ -85,17 +85,67 @@ async function readArchiveGeneration() {
   }
 }
 
+const protocol = process.env.CORPUS_PUBLICATION_PROTOCOL ?? 'window-v1'
+if (!['legacy', 'window-v1'].includes(protocol) || (protocol === 'legacy' && archive)) {
+  throw new Error('Invalid publication protocol or archive configuration')
+}
+
+function stateOf(page) {
+  if (protocol === 'legacy' && !('generation' in page) && !('evidence_epoch' in page)) {
+    return { generation: null, epoch: null }
+  }
+  if (!(page.generation === null || (typeof page.generation === 'string' && /^[a-f0-9]{64}$/.test(page.generation)))
+      || !Number.isSafeInteger(page.evidence_epoch) || page.evidence_epoch < 0) {
+    throw new Error('Publication generation or evidence epoch mismatch')
+  }
+  return { generation: page.generation, epoch: page.evidence_epoch }
+}
+
+function policyUrl({ dataset, revision }) {
+  return new URL('/api/v1/datasets/' + dataset + '/' + revision + '/reading-export?publication=1', origin)
+}
+
+function confirmsWithdrawal(page, dataset, revision) {
+  return page.status === 'withdrawn' && page.dataset === dataset && page.source_revision === revision
+    && stateOf(page).epoch !== null
+}
+
+if (repo === '--withdrawals') {
+  const requested = output === 'all' ? sources : sources.filter(s => output.split(',').includes(s.dataset))
+  const decisions = await Promise.all(requested.map(async source => {
+    try {
+      const response = await fetchForPublication(policyUrl(source))
+      if (response.status !== 410) return null
+      const decision = JSON.parse(response.text)
+      if (!confirmsWithdrawal(decision, source.dataset, source.revision)) return null
+      return source.dataset
+    } catch {
+      console.warn(source.dataset + ': withdrawal could not be confirmed')
+      return null
+    }
+  }))
+  console.log(JSON.stringify(decisions.filter(Boolean)))
+  process.exit(0)
+}
+
+if (repo === '--available-card') {
+  const available = JSON.parse(output)
+  process.stdout.write(availableCard(sources.map(s => s.dataset).filter(slug => !available.includes(slug))))
+  process.exit(0)
+}
+
 // Recheck immediately before the separate HF upload step, after CLI setup.
 if (repo === '--verify-state') {
   const expected = JSON.parse(output)
   for (const { dataset, revision } of sources) {
-    const url = new URL('/api/v1/datasets/' + dataset + '/' + revision + '/reading-export?publication=1', origin)
+    const url = policyUrl({ dataset, revision })
     const response = await fetchForPublication(url)
     const withdrawn = expected.withdrawn.includes(dataset)
     if (response.status !== (withdrawn ? 410 : 200)) throw new Error('Publication permission changed')
     const page = JSON.parse(response.text)
-    if (page.dataset !== dataset || page.source_revision !== revision || page.generation !== expected.generation
-        || page.evidence_epoch !== expected.evidenceEpoch || (withdrawn && page.status !== 'withdrawn')) {
+    const state = stateOf(page)
+    if (page.dataset !== dataset || page.source_revision !== revision || state.generation !== expected.generation
+        || state.epoch !== expected.evidenceEpoch || (withdrawn && !confirmsWithdrawal(page, dataset, revision))) {
       throw new Error('Publication state changed before upload')
     }
   }
@@ -105,11 +155,11 @@ if (repo === '--verify-state') {
 const generation = await readArchiveGeneration()
 let evidenceEpoch
 function checkGeneration(page) {
-  if (page.generation !== generation || !Number.isSafeInteger(page.evidence_epoch)
-      || (evidenceEpoch !== undefined && evidenceEpoch !== page.evidence_epoch)) {
+  const state = stateOf(page)
+  if (state.generation !== generation || (evidenceEpoch !== undefined && evidenceEpoch !== state.epoch)) {
     throw new Error('Publication generation or evidence epoch mismatch')
   }
-  evidenceEpoch = page.evidence_epoch
+  evidenceEpoch = state.epoch
 }
 
 async function* archivedFacts(dataset, revision, covered, revoked) {
@@ -158,7 +208,7 @@ async function prepareSnapshot({ dataset, revision }) {
       const response = await fetchForPublication(url)
       if (response.status === 410) {
         const decision = JSON.parse(response.text)
-        if (decision.status === 'withdrawn' && decision.dataset === dataset && decision.source_revision === revision) {
+        if (confirmsWithdrawal(decision, dataset, revision)) {
           checkGeneration(decision)
           return { dataset, withdrawn: true }
         }

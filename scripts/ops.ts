@@ -136,7 +136,7 @@ async function importSamples(rpc: Rpc, dataset: string, path: string, window?: {
 
 async function importWindow(rpc: Rpc, directory: string) {
   const manifestFile = await readFile(join(directory, 'manifest.json'))
-  const manifest = z.object({ version: z.literal(1), admit: z.object({
+  const manifest = z.object({ version: z.literal([1, 2]), admit: z.object({
     sha256: z.string().regex(/^[0-9a-f]{64}$/), rows: z.number().int().min(0).max(100_000),
   }) }).parse(JSON.parse(manifestFile.toString('utf8')))
   const digest = createHash('sha256').update(manifestFile).digest('hex')

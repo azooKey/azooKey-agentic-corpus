@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import tempfile
+import uuid
 
 
 def encode(value):
@@ -113,9 +114,9 @@ def write_lines(path, records):
 
 def check(bundle):
     manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf8"))
-    if manifest["version"] != 1:
+    if manifest["version"] not in (1, 2):
         raise ValueError("Unknown window format")
-    for name in ("archive", "retire", "carry", "admit"):
+    for name in ["archive", "retire", "carry", "admit"] + (["restore"] if manifest["version"] == 2 else []):
         path = bundle / (name + ".jsonl")
         with path.open("rb") as stream:
             count = sum(1 for _ in stream)
@@ -124,7 +125,7 @@ def check(bundle):
     return manifest
 
 
-def plan(inventory, sources, output, previous, capacity):
+def plan(inventory, sources, output, previous, capacity, restore_ids=None):
     if not 0 < capacity <= 100_000:
         raise ValueError("Capacity must be between 1 and 100000")
     if output.exists():
@@ -142,16 +143,16 @@ def plan(inventory, sources, output, previous, capacity):
             """)
             load_inventory(db, inventory)
             if previous:
-                check(previous)
+                prior = check(previous)
                 for row in rows(previous / "archive.jsonl"):
                     sample = row["sample"]
                     identity = key(row["dataset"], row["revision"], sample)
                     db.execute("insert into archived values (?, ?, ?)", (identity, sample["id"], encode(row)))
-                for name in ("carry", "admit"):
+                for name in ["carry", "admit"] + (["restore"] if prior["version"] == 2 else []):
                     for row in rows(previous / (name + ".jsonl")):
                         identity = key(row["dataset"], row["revision"], row["sample"])
                         live = db.execute("select id from live where key=?", (identity,)).fetchone()
-                        if not live or (name == "carry" and live[0] != row["sample"]["id"]):
+                        if not live or (name != "admit" and live[0] != row["sample"]["id"]):
                             raise ValueError(f"Missing sample from previous window: {identity}")
             load_sources(db, sources)
             check_source_identity(db)
@@ -160,9 +161,19 @@ def plan(inventory, sources, output, previous, capacity):
                                   <> json_extract(a.record,'$.sample.input_hash') limit 1""").fetchone()
             if conflict:
                 raise ValueError(f"Archived sample identity changed: {conflict[0]}")
+            db.execute("create table requested (id text primary key)")
+            if restore_ids:
+                for sample_id in restore_ids.read_text().splitlines():
+                    db.execute("insert into requested values (?)", (sample_id.strip(),))
+                missing = db.execute("""select r.id from requested r
+                    where not exists (select 1 from live l where l.id=r.id)
+                      and not exists (select 1 from archived a where a.id=r.id) limit 1""").fetchone()
+                if missing:
+                    raise ValueError(f"Unknown sample to restore: {missing[0]}")
+                db.execute("update live set finished=0 where id in (select id from requested)")
             db.execute("delete from archived where key in (select key from live)")
             db.execute("insert into archived select key,id,record from live where finished")
-            manifest = {"version": 1, "capacity": capacity,
+            manifest = {"version": 2, "capacity": capacity,
                         "previous": fingerprint(previous / "manifest.json") if previous else None}
             manifest["retire"] = write_lines(staging / "retire.jsonl", db.execute(
                 "select record from live where finished order by key"))
@@ -170,9 +181,11 @@ def plan(inventory, sources, output, previous, capacity):
                 "select record from archived order by key"))
             manifest["carry"] = write_lines(staging / "carry.jsonl", db.execute(
                 "select record from live where not finished order by key"))
-            room = capacity - manifest["carry"]["rows"]
+            manifest["restore"] = write_lines(staging / "restore.jsonl", db.execute(
+                "select record from archived join requested using(id) order by key"))
+            room = capacity - manifest["carry"]["rows"] - manifest["restore"]["rows"]
             if room < 0:
-                raise ValueError("Carryover exceeds window capacity")
+                raise ValueError("Carryover and requested restores exceed window capacity")
             selected = db.execute("""with selected as (
                 select key, rank, sample from candidates c
                 where not exists (select 1 from live l where l.key=c.key)
@@ -227,6 +240,7 @@ def publication_input(bundle, output):
 
 def release_sql(bundle, dataset, mode, stream):
     check(bundle)
+    dataset = uuid.UUID(dataset)
     digest = fingerprint(bundle / "manifest.json")
     print(r"\set ON_ERROR_STOP on", file=stream)
     print("begin;", file=stream)
@@ -240,7 +254,7 @@ def release_sql(bundle, dataset, mode, stream):
     for row in rows(bundle / "archive.jsonl"):
         sample = row["sample"]
         resolution = row["evidence"]["resolution"]
-        if (sample["dataset_revision_id"] == dataset and sample["task_type"] == "reading_review" and
+        if (uuid.UUID(sample["dataset_revision_id"]) == dataset and sample["task_type"] == "reading_review" and
                 resolution["state"] == "verified" and resolution["result"]["verdict"] in ("correct", "incorrect") and
                 (mode != "diff" or resolution["result"]["verdict"] == "incorrect")):
             writer.writerow([sample["id"], sample["source_id"], sample["source_group_id"], sample["task_type"],
@@ -280,6 +294,13 @@ def database_script(bundle, stream, rotate, original=None, selection=None):
     for record in records:
         writer.writerow([encode(record)])
     print(r"\.", file=stream)
+    planned = rotate and manifest.get("restore", {}).get("rows", 0) > 0
+    if planned:
+        print("create temp table planned_restores (record jsonb not null) on commit drop;", file=stream)
+        print(r"\copy planned_restores from stdin with (format csv)", file=stream)
+        for record in rows(bundle / "restore.jsonl"):
+            writer.writerow([encode(record)])
+        print(r"\.", file=stream)
     digest = fingerprint(bundle / "manifest.json")
     parent = manifest["previous"]
     if parent is not None and (len(parent) != 64 or any(c not in "0123456789abcdef" for c in parent)):
@@ -289,6 +310,7 @@ def database_script(bundle, stream, rotate, original=None, selection=None):
     parent_sql = "'" + parent + "'" if parent else "null"
     print("create temp table rotation as select '" + digest + "'::text as digest, " + parent_sql +
           "::text as parent, " + str(manifest["capacity"]) + " as capacity, " +
+          str(manifest["admit"]["rows"]) + " as admissions, " +
           ("false" if original or selection else "true") + " as full_restore;", file=stream)
     scripts = Path(__file__).parent
     print((scripts / "lock.sql").read_text(), file=stream)
@@ -303,6 +325,11 @@ def database_script(bundle, stream, rotate, original=None, selection=None):
               "corpus.leases, corpus.lease_items, corpus.annotations, corpus.submissions, corpus.resolutions, "
               "corpus.operator_reviews in share row exclusive mode;", file=stream)
     print((scripts / ("retire.sql" if rotate else "restore.sql")).read_text(), file=stream)
+    if planned:
+        print("alter table restore_records rename to retired_records;", file=stream)
+        print("alter table planned_restores rename to restore_records;", file=stream)
+        print("update rotation set full_restore=false;", file=stream)
+        print((scripts / "restore.sql").read_text(), file=stream)
     if rotate:
         print(r"\endif", file=stream)
     print("commit;", file=stream)
@@ -318,6 +345,7 @@ if __name__ == "__main__":
     for arg in ("inventory", "sources", "output"):
         prepare.add_argument("--" + arg, type=Path, required=True)
     prepare.add_argument("--previous", type=Path)
+    prepare.add_argument("--restore-ids", type=Path)
     prepare.add_argument("--capacity", type=int, default=100_000)
     verify = cli.add_parser("verify")
     verify.add_argument("bundle", type=Path)
@@ -342,7 +370,7 @@ if __name__ == "__main__":
     release.add_argument("output", type=Path)
     args = parser.parse_args()
     if args.command == "plan":
-        result = plan(args.inventory, args.sources, args.output, args.previous, args.capacity)
+        result = plan(args.inventory, args.sources, args.output, args.previous, args.capacity, args.restore_ids)
     elif args.command == "release-sql":
         with args.output.open("x", encoding="utf8", newline="") as stream:
             release_sql(args.bundle, args.dataset, args.mode, stream)

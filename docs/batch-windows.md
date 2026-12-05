@@ -1,6 +1,6 @@
 # 10万件ずつの配布と退避
 
-この手順は複製DBでの切り替え試験に使います。1回の枠は通常文の持ち越しと新規投入の合計です。上限10万件で8,000件を持ち越す場合、新規投入は最大92,000件です。原本は出典・版・文ID・タスク・タスク版から作ったハッシュ順に選び、選んだ後に出典ごとにまとめて取り込みます。gold・holdout は従来の別枠です。
+この手順は複製DBでの切り替え試験に使います。1回の枠は通常文の持ち越し・退避済みの文の復元・新規投入の合計です。上限10万件で8,000件を持ち越す場合、さらに2,000件を復元する場合、新規投入は最大90,000件です。原本は出典・版・文ID・タスク・タスク版から作ったハッシュ順に選び、選んだ後に出典ごとにまとめて取り込みます。gold・holdout は従来の別枠です。
 
 ## 次の回を準備する
 
@@ -23,11 +23,12 @@ python3 scripts/batches/window.py plan --sources private/sources.json \
 python3 scripts/batches/window.py verify private/window-01
 ```
 
-2回目以降は `plan` に `--previous private/window-01` のように直前の回を渡します。前回の投入や持ち越しがDBから欠けている場合、途中で切れた入力、原本の衝突、前回ファイルのハッシュ不一致では停止します。
+2回目以降は `plan` に `--previous private/window-01` のように直前の回を渡します。前回の投入・復元・持ち越しがDBから欠けている場合、途中で切れた入力、原本の衝突、前回ファイルのハッシュ不一致では停止します。
 
 | ファイル | 内容 |
 | --- | --- |
 | `carry.jsonl` | 現在のDBに残す通常文。未着手、有効な貸出、検証・再判定待ち、集計待ちを含む |
+| `restore.jsonl` | 過去の退避記録から今回復元する文。退避と同じトランザクションで復元 |
 | `admit.jsonl` | 今回追加できる文。持ち越しが上限と同数なら0件。上限を超える計画は停止 |
 | `retire.jsonl` | 今回退避する文と、その文の提出・同意版・判定・貢献集計の記録 |
 | `archive.jsonl` | 過去の回を含む累積退避記録。文IDと各記録の関連を保持 |
@@ -49,6 +50,13 @@ npm run ops -- import-window private/window-01
 
 切り替えは参加者別・出典別の累積件数を保持します。本人の修正履歴用には過去の提案を参加者あたり最大100件保持し、現在の掲載条件と現役分を合わせて新しい順に表示します。
 
+## 日次公開の切り替え順
+
+1. PRをマージすると、GitHub Actions は既定の `legacy` モードで従来の公開を続けます。
+2. DBのマイグレーションを適用し、Workerを更新します。両出典の `reading-export?publication=1` が出典・版に加えて `generation: null` と整数の `evidence_epoch` を返すことを確認します。
+3. GitHub Actions のリポジトリ変数 `CORPUS_PUBLICATION_PROTOCOL` を `window-v1` に設定し、アーカイブ未指定で公開ジョブを手動実行します。このモードは世代や同意の版が欠けた応答を拒否します。
+4. この実行が成功したら、初回の世代切り替えと公開用ファイルの指定に進みます。
+
 ## Hugging Face に累積結果を配布する
 
 `publication-input` が非公開記録から、公開用の本文・読み・判定に必要な項目を抽出します。生成したファイルも公開ジョブが出典の現在の公開許可を確認するまで非公開で保管します。
@@ -59,7 +67,7 @@ python3 scripts/batches/window.py publication-input private/window-01 private/pu
 
 生成結果の SHA-256 を `DIGEST` として、ファイルを非公開R2バケットの `publication/DIGEST.jsonl` に置きます。GitHub Actions の変数 `CORPUS_R2_ACCOUNT`、`CORPUS_ARCHIVE_BUCKET`、`CORPUS_ARCHIVE_SHA256` と、読み取り用のシークレット `CORPUS_ARCHIVE_ACCESS_KEY`、`CORPUS_ARCHIVE_SECRET_KEY` を使います。Actionsに渡す資格情報の読み取り範囲には公開用ファイルだけを含めてください。運営用アーカイブは別の非公開バケット等に保管します。
 
-ピン留めしたファイルの世代IDをDBの各ページと照合し、アップロード直前にも出典の許可・世代・証拠の無効化状況を再確認します。照合に成功すると、既存の日次ジョブが出典別の `data.jsonl` を生成します。復元済みの文には現役の判定を使い、現役側で判定が無効になった文は公開から外します。出典の取り下げはDBの公開設定変更後に同じジョブを手動実行すると反映されます。明示的な取り下げでは該当ファイルとカードのリンクを外し、不明な出典や通信エラーは取得失敗として扱います。
+ピン留めしたファイルの世代IDをDBの各ページと照合し、アップロード直前にも出典の許可・世代・証拠の無効化状況を再確認します。照合に成功すると、既存の日次ジョブが出典別の `data.jsonl` を生成します。復元済みの文には現役の判定を使い、現役側で判定が無効になった文は公開から外します。出典の取り下げはDBの公開設定変更後に同じジョブを手動実行すると反映されます。明示的な取り下げでは該当ファイルとカードのリンクを外し、別の出典の取得に失敗した場合は、独立したジョブが取り下げ対象を再確認します。明示的な取り下げを再確認できた出典だけを削除し、取得に失敗した出典の既存ファイルは保持します。通常の公開ジョブには取得失敗が記録されます。
 
 ## 運営用リリースを発行する
 
@@ -75,19 +83,26 @@ npm run ops -- release "$DATASET_ID" v2 training private/release-v2 private/wind
 
 現在のDBと同じ系統の複製に、共有の参加者・貸出・セッション・提出記録が残っている必要があります。世代ファイルはプロジェクト全体のバックアップと併せて保管してください。
 
+復元対象の文IDを1行に1件ずつ `private/reopen.txt` に入れ、計画時に指定します。すでに現役の文は持ち越し、退避済みの文には新規投入より先に枠を割り当てます。
+
 ```sh
-python3 scripts/batches/window.py restore-sql private/window-05 private/reopen.sql --round private/window-02
+python3 scripts/batches/window.py plan --previous private/window-05 --sources private/sources.json \
+  --inventory private/inventory.jsonl --restore-ids private/reopen.txt --output private/window-06
+python3 scripts/batches/window.py rotate-sql private/window-06 private/reopen.sql
 psql -X -f private/reopen.sql
+npm run ops -- import-window private/window-06
 ```
 
-この例では第2回で退避した文を選び、最新の第5回の記録から復元します。`--round` を省くと累積アーカイブ全体を復元します。復元分の空き枠が必要です。復元時には出典と同意版を照合し、過去に集計済みの貢献を二重加算しません。訂正には既存の `ops inspect`・`ops review` を使います。部分復元後に集計を更新し、訂正が入ったDBを基に次の回を準備して新しい公開ファイルを生成します。
+計画外の部分復元には `restore-sql --samples` または `--round` が使えます。計画済みの新規投入枠を引いた残りが上限です。複製で累積アーカイブ全体を戻す場合は `restore-sql` に選択オプションを付けずに実行します。
+
+一致判定を訂正する際は `ops inspect` で対象の文と回答を確認し、対象の `sample_id`、`task_type`、`task_version`、`reviewer`、`adjudicate: true`、訂正後の `result` を指定して `npm run ops -- review private/review.json` を実行します。指定した文の現在の回答2件に対して訂正が適用され、次回の公開と新しいリリースに反映されます。参加者のほかの回答はそのまま有効です。
 
 参加者を無効化した場合、その回答を根拠とする退避済みの判定は次のHF公開・新規リリースから除外されます。再判定には運営用アーカイブから対象IDを抽出します。
 
 ```sh
 python3 scripts/batches/window.py affected private/window-05 "$CONTRIBUTOR_ID" > private/affected.txt
-python3 scripts/batches/window.py restore-sql private/window-05 private/review.sql --samples private/affected.txt
-psql -X -f private/review.sql
+python3 scripts/batches/window.py plan --previous private/window-05 --sources private/sources.json \
+  --inventory private/inventory.jsonl --restore-ids private/affected.txt --output private/window-06
 ```
 
 部分復元済みの文は現役側で無効化されるので、対象IDリストから外してください。対象が空き枠より多い場合はIDリストを分割して処理します。復元時に取り消し済みの回答を無効にし、残った回答から判定を計算し直します。再度配布できる仕事と貢献集計にも反映します。
