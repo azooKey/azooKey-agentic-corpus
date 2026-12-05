@@ -287,7 +287,7 @@ onUnmounted(() => {
   <main v-if="isCorrections" id="main" class="shell corrections-page">
     <header class="page-heading">
       <h1>修正履歴</h1>
-      <p>あなたのエージェントが提出した読みの修正提案です。</p>
+      <p>あなたのエージェントが提出した、直近100件までの修正提案です。</p>
     </header>
     <p v-if="correctionState === 'loading'" class="note" role="status">読み込み中…</p>
     <div v-else-if="correctionState === 'signed_out'" class="empty-state">
@@ -317,7 +317,7 @@ onUnmounted(() => {
       <nav v-if="correctionOffset > 0 || correctionPage.has_more" class="pagination" aria-label="修正履歴のページ">
         <button type="button" class="button secondary" :disabled="correctionOffset === 0" @click="loadCorrections(correctionOffset - 20)">前へ</button>
         <span>{{ correctionOffset / 20 + 1 }}ページ</span>
-        <button type="button" class="button secondary" :disabled="!correctionPage.has_more || correctionOffset >= 10000" @click="loadCorrections(correctionOffset + 20)">次へ</button>
+        <button type="button" class="button secondary" :disabled="!correctionPage.has_more" @click="loadCorrections(correctionOffset + 20)">次へ</button>
       </nav>
     </template>
   </main>

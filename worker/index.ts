@@ -84,10 +84,11 @@ async function portalRoute(request: Request, env: Env, headers: Headers, path: s
     }
     if (path === '/api/v1/corrections/me') {
       const offset = new URL(request.url).searchParams.get('offset') ?? '0'
-      if (!/^(0|[1-9]\d{0,4})$/.test(offset) || Number(offset) > 10000) {
+      if (!/^(0|[1-9]\d{0,4})$/.test(offset) || Number(offset) > 80) {
         throw new ApiError('INVALID_INPUT', 400)
       }
-      return json(await rpc('corrections_me', { p_contributor: id, p_offset: Number(offset) }))
+      const page = await rpc<{ items: unknown[]; has_more: boolean }>('corrections_me', { p_contributor: id, p_offset: Number(offset) })
+      return json({ ...page, has_more: Number(offset) < 80 && page.has_more })
     }
   }
   if (request.method !== 'POST') throw new ApiError('METHOD_NOT_ALLOWED', 405)
@@ -209,11 +210,14 @@ async function route(request: Request, env: Env, headers: Headers, ctx?: WorkerC
   if (exportPage && request.method === 'GET') {
     const after = new URL(request.url).searchParams.get('after')
     if (after !== null && !z.uuid().safeParse(after).success) throw new ApiError('INVALID_INPUT', 400)
-    const page = await rpcClient(env)('reading_export_page', {
+    const params = new URL(request.url).searchParams
+    const page = await rpcClient(env)<{ status?: string }>('reading_export_page', {
       p_slug: exportPage[1], p_revision: exportPage[2], p_after: after,
+      ...(params.get('coverage') === '1' ? { p_coverage: true } : {}),
+      ...(params.get('publication') === '1' ? { p_report_withdrawal: true } : {}),
     })
     if (!page) throw new ApiError('NOT_FOUND', 404)
-    return json(page)
+    return json(page, page.status === 'withdrawn' ? 410 : 200)
   }
   if (pathname === '/api/v1/stats/public' && request.method === 'GET') {
     return publicStats(request, env, ctx)

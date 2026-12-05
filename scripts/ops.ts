@@ -1,10 +1,15 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
+import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile, appendFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { createClient } from '@supabase/supabase-js'
 import { z } from 'zod'
-import { capability, sampleId, taskDefinition } from '../shared/tasks'
+import { capability, sampleId } from '../shared/tasks'
+import { normalizeSample, requireTask, taskSample } from './sample'
 
 const text = (length: number) => z.string().trim().min(1).max(length)
 const httpsUrl = z.url({ protocol: /^https$/ })
@@ -18,16 +23,6 @@ const policyShape = z.strictObject({
   approved: z.boolean(), paused: z.boolean(), allow_agent_input: z.boolean(),
   allow_raw_export: z.boolean(), allow_result_export: z.boolean(),
   allow_training: z.boolean(), policy_note: text(3000),
-})
-const taskSample = z.strictObject({
-  source_id: text(250),
-  source_group_id: text(250).optional(),
-  task_type: capability.shape.task_type,
-  task_version: capability.shape.version,
-  pool: z.enum(['priority', 'random', 'gold', 'holdout']).default('priority'),
-  priority: z.number().int().min(-10000).max(10000).default(0),
-  input: z.unknown(),
-  gold_results: z.array(z.unknown()).min(1).max(10).optional(),
 })
 const taskSettings = z.strictObject({
   max_batch_size: z.number().int().min(1).max(50).optional(),
@@ -47,7 +42,8 @@ const usage = `Usage: npm run ops -- <command>
   datasets
   register <dataset.json>
   policy <dataset-uuid> <policy.json>
-  import <dataset-uuid> <samples.jsonl>
+  import <dataset-uuid> <samples.jsonl> [window-directory]
+  import-window <bundle-directory>
   queue <dataset-uuid> [after-sample-uuid]
   task-settings <task-type> <version> <settings.json>
   inspect <sample-uuid>
@@ -56,7 +52,7 @@ const usage = `Usage: npm run ops -- <command>
   disable <contributor-uuid> <reason>
   holdout-inputs <dataset-uuid>
   evaluate <dataset-uuid> <predictions.jsonl>
-  release <dataset-uuid> <version> <corpus|diff|training> <output-directory>
+  release <dataset-uuid> <version> <corpus|diff|training> <output-directory> [window-directory]
   publish-link <dataset-uuid> <version> <https://huggingface.co/datasets/...>
 
 Set SUPABASE_URL and SUPABASE_SECRET_KEY in the operator environment.
@@ -101,19 +97,16 @@ async function* jsonLines(path: string) {
   }
 }
 
-function requireTask(taskType: string, version: number) {
-  const task = taskDefinition(taskType, version)
-  if (!task) throw new Error(`Unknown task: ${taskType}/${version}`)
-  return task
-}
-
-async function importSamples(rpc: Rpc, dataset: string, path: string) {
+async function importSamples(rpc: Rpc, dataset: string, path: string, window?: {
+  digest: string; revisions: Map<string, string>
+}) {
   let inserted = 0
   let unchanged = 0
   let batch: unknown[] = []
   async function flush() {
     if (!batch.length) return
-    const result = await rpc<{ inserted: number; unchanged: number }>('import', {
+    const result = await rpc<{ inserted: number; unchanged: number }>(window ? 'window_import' : 'import', {
+      ...(window ? { p_digest: window.digest } : {}),
       p_dataset: dataset, p_samples: batch,
     })
     inserted += result.inserted
@@ -122,16 +115,16 @@ async function importSamples(rpc: Rpc, dataset: string, path: string) {
   }
   for await (const { value, lineNumber } of jsonLines(path)) {
     try {
-      const sample = taskSample.parse(value)
-      const task = requireTask(sample.task_type, sample.task_version)
-      if (['gold', 'holdout'].includes(sample.pool) !== Boolean(sample.gold_results)) {
-        throw new Error('gold_results is required for gold and holdout only.')
+      let input = value
+      if (window) {
+        const row = z.object({ dataset: z.string(), revision: z.string(), sample: taskSample }).parse(value)
+        const id = window.revisions.get(JSON.stringify([row.dataset, row.revision]))
+        if (!id) throw new Error('Unknown dataset revision')
+        if (batch.length && id !== dataset) await flush()
+        dataset = id
+        input = row.sample
       }
-      batch.push({
-        ...sample,
-        input: task.parseInput(sample.input),
-        gold_results: sample.gold_results?.map(task.parseResult),
-      })
+      batch.push(normalizeSample(input))
     } catch (error) {
       throw new Error(`${path}:${lineNumber}: ${String(error)}`)
     }
@@ -141,7 +134,72 @@ async function importSamples(rpc: Rpc, dataset: string, path: string) {
   return { inserted, unchanged }
 }
 
-async function release(rpc: Rpc, dataset: string, tag: string, mode: string, destination: string) {
+// Evaluation imports are occasional. Compare only their requested keys locally
+// instead of retaining a permanent index of every retired sample in Supabase.
+async function importEvaluation(rpc: Rpc, dataset: string, path: string, directory: string) {
+  const manifest = await readFile(join(directory, 'manifest.json'))
+  const sections = JSON.parse(manifest.toString('utf8'))
+  const digest = createHash('sha256').update(manifest).digest('hex')
+  const samples = []
+  const key = (id: string, task: string, version: number) => JSON.stringify([id, task, version])
+  const requested = new Set<string>()
+  const datasetId = dataset.toLowerCase()
+  for await (const { value } of jsonLines(path)) {
+    const sample = normalizeSample(value)
+    if (!['gold', 'holdout'].includes(sample.pool)) throw new Error('Use import-window for ordinary samples')
+    requested.add(key(sample.source_id, sample.task_type, sample.task_version))
+    samples.push(sample)
+  }
+  // Both bundle files identify sources by slug and revision; admit rows have no DB UUID yet.
+  const datasets = await rpc<{ id: string; slug: string; revision: string }[]>('dataset_list')
+  const revision = datasets.find(entry => entry.id === datasetId)
+  if (!revision) throw new Error('Unknown dataset revision: ' + dataset)
+  for (const section of ['archive', 'admit']) {
+    const expectedHash = z.string().regex(/^[a-f0-9]{64}$/).parse(sections[section].sha256)
+    const stream = createReadStream(join(directory, section + '.jsonl'))
+    const hash = createHash('sha256')
+    stream.on('data', chunk => hash.update(chunk))
+    try {
+      for await (const line of createInterface({ input: stream, crlfDelay: Infinity })) {
+        const row = JSON.parse(line)
+        if (row.dataset !== revision.slug || row.revision !== revision.revision) continue
+        const { sample } = row
+        if (requested.has(key(sample.source_id, sample.task_type, sample.task_version))) {
+          throw new Error('IMPORT_CONFLICT: ' + sample.source_id)
+        }
+      }
+    } finally {
+      stream.destroy()
+    }
+    if (hash.digest('hex') !== expectedHash) throw new Error(section + ' checksum mismatch')
+  }
+  const totals = { inserted: 0, unchanged: 0 }
+  for (let i = 0; i < samples.length; i += 100) {
+    const batch = await rpc<typeof totals>('import', {
+      p_dataset: dataset, p_window: digest, p_samples: samples.slice(i, i + 100),
+    })
+    totals.inserted += batch.inserted
+    totals.unchanged += batch.unchanged
+  }
+  return totals
+}
+
+async function importWindow(rpc: Rpc, directory: string) {
+  const manifestFile = await readFile(join(directory, 'manifest.json'))
+  const manifest = z.object({ version: z.literal([1, 2]), admit: z.object({
+    sha256: z.string().regex(/^[0-9a-f]{64}$/), rows: z.number().int().min(0).max(100_000),
+  }) }).parse(JSON.parse(manifestFile.toString('utf8')))
+  const digest = createHash('sha256').update(manifestFile).digest('hex')
+  const path = join(directory, 'admit.jsonl')
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(path)) hash.update(chunk)
+  if (hash.digest('hex') !== manifest.admit.sha256) throw new Error('Window admission file checksum mismatch')
+  const datasets = await rpc<{ slug: string; revision: string; id: string }[]>('dataset_list')
+  const revisions = new Map(datasets.map(d => [JSON.stringify([d.slug, d.revision]), d.id]))
+  return importSamples(rpc, '', path, { digest, revisions })
+}
+
+async function release(rpc: Rpc, dataset: string, tag: string, mode: string, destination: string, bundle?: string) {
   const path = resolve(destination)
   const parent = dirname(path)
   const existing = await lstat(path).catch(error => {
@@ -152,6 +210,14 @@ async function release(rpc: Rpc, dataset: string, tag: string, mode: string, des
   await mkdir(parent, { recursive: true })
   const staging = await mkdtemp(join(parent, '.corpus-export-'))
   try {
+    if (bundle) {
+      const script = join(staging, 'stage-release.sql')
+      const generator = fileURLToPath(new URL('./batches/window.py', import.meta.url))
+      await promisify(execFile)('python3', [generator, 'release-sql', bundle, dataset, mode, script])
+      await promisify(execFile)('psql', ['-Xq', '-v', 'dataset=' + dataset, '-v', 'version=' + tag,
+        '-v', 'mode=' + mode, '-f', script])
+      await rm(script)
+    }
     const meta = await rpc<{ rows: number }>('release_create', { p_dataset: dataset, p_version: tag, p_mode: mode })
     const dataPath = join(staging, 'data.jsonl')
     await writeFile(dataPath, '', { flag: 'wx' })
@@ -231,11 +297,12 @@ async function main(args: string[]) {
     return
   }
   const argumentCounts: Record<string, number> = {
-    datasets: 0, register: 1, policy: 2, import: 2, queue: 1, inspect: 1, review: 1,
+    datasets: 0, register: 1, policy: 2, import: 2, 'import-window': 1, queue: 1, inspect: 1, review: 1,
     reputation: 1, disable: 2, 'task-settings': 3, 'holdout-inputs': 1, evaluate: 2, release: 4, 'publish-link': 3,
   }
+  const withArchive = (command === 'release' && args.length === 6) || (command === 'import' && args.length === 4)
   const validQueueCursor = command === 'queue' && args.length === 3
-  if (!Object.hasOwn(argumentCounts, command) || (!validQueueCursor && args.length !== argumentCounts[command] + 1)) {
+  if (!Object.hasOwn(argumentCounts, command) || (!validQueueCursor && !withArchive && args.length !== argumentCounts[command] + 1)) {
     throw new Error(usage)
   }
   const rpc = operatorRpc()
@@ -244,7 +311,8 @@ async function main(args: string[]) {
     case 'datasets': return rpc('dataset_list')
     case 'register': return rpc('dataset_register', { p_dataset: datasetShape.parse(await load(first)) })
     case 'policy': return rpc('dataset_policy', { p_dataset: id(), p_policy: policyShape.parse(await load(second)) })
-    case 'import': return importSamples(rpc, id(), second)
+    case 'import-window': return importWindow(rpc, first)
+    case 'import': return third ? importEvaluation(rpc, id(), second, third) : importSamples(rpc, id(), second)
     case 'queue': return rpc('review_queue', { p_dataset: id(), p_limit: 100,
       p_after: second ? sampleId.parse(second) : null })
     case 'task-settings': return rpc('task_settings', { p_type: capability.shape.task_type.parse(first),
@@ -260,7 +328,7 @@ async function main(args: string[]) {
     case 'disable': return rpc('disable_contributor', { p_contributor: id(), p_reason: text(500).parse(second) })
     case 'holdout-inputs': return rpc('holdout', { p_dataset: id(), p_answers: false })
     case 'evaluate': return evaluate(rpc, id(), second)
-    case 'release': return release(rpc, id(), revision.parse(second), z.enum(['corpus', 'diff', 'training']).parse(third), fourth)
+    case 'release': return release(rpc, id(), revision.parse(second), z.enum(['corpus', 'diff', 'training']).parse(third), fourth, args[5])
     case 'publish-link': {
       const url = httpsUrl.parse(third)
       const parsed = new URL(url)

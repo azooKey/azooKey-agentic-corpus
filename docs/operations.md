@@ -128,3 +128,5 @@ npx wrangler kv key get 'db-health/v1/<一覧の日時>' --binding PUBLIC_STATS_
 ```
 
 CPU と I/O の累積カウンターは連続する計測値の差を経過時間で割って比較します。Metrics API に含まれない Disk IO Balance は Supabase の Observability → Overview → Database で確認します。
+
+出典を混ぜた分割投入、退避、復元と累積公開の試験手順は [10万件ずつの配布と退避](batch-windows.md) を参照してください。

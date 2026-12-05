@@ -16,8 +16,14 @@ jobs:
   publish:
     if: github.repository == 'azooKey/azooKey-agentic-corpus' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        source: [jawiki, real-persona-chat]
     timeout-minutes: 30
     env:
+      CORPUS_PUBLICATION_PROTOCOL: ${{ vars.CORPUS_PUBLICATION_PROTOCOL || 'legacy' }}
       HF_DATASET: Miwa-Keita/azooKey-agentic-corpus
       CORPUS_ORIGIN: https://corpus.azookey.com
     steps:
@@ -27,22 +33,34 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
-      - name: Check the latest correction snapshots
-        id: diff
-        run: node scripts/prepare-public-diff.mjs "$CORPUS_ORIGIN" "$HF_DATASET" "$RUNNER_TEMP/corpus-diff"
-      - name: Install the Hugging Face CLI
-        if: steps.diff.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
-        run: pipx install 'huggingface_hub==1.19.0'
-      - name: Verify Hugging Face authentication
-        if: github.event_name == 'workflow_dispatch'
+      - name: Check source publication policy
+        id: policy
+        env:
+          SOURCE: ${{ matrix.source }}
+        run: |
+          node scripts/prepare-public-diff.mjs "$CORPUS_ORIGIN" --policy "$SOURCE" > "$RUNNER_TEMP/policy.json"
+          echo "withdrawn=$(jq -r .withdrawn "$RUNNER_TEMP/policy.json")" >> "$GITHUB_OUTPUT"
+      - name: Read the sealed publication input
+        if: steps.policy.outputs.withdrawn == 'false' && vars.CORPUS_ARCHIVE_SHA256 != ''
+        env:
+          DIGEST: ${{ vars.CORPUS_ARCHIVE_SHA256 }}
+          BUCKET: ${{ vars.CORPUS_ARCHIVE_BUCKET }}
+          ACCOUNT: ${{ vars.CORPUS_R2_ACCOUNT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.CORPUS_ARCHIVE_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CORPUS_ARCHIVE_SECRET_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ && "$ACCOUNT" =~ ^[0-9a-f]{32}$ ]]
+          aws --endpoint-url "https://${ACCOUNT}.r2.cloudflarestorage.com" s3 cp \
+            "s3://${BUCKET}/publication/${DIGEST}.jsonl" "$RUNNER_TEMP/archive.jsonl"
+          echo "$DIGEST  $RUNNER_TEMP/archive.jsonl" | sha256sum --check
+      - name: Commit the source snapshot or withdrawal
         env:
           HF_OIDC_RESOURCE: datasets/Miwa-Keita/azooKey-agentic-corpus
-        run: hf auth token >/dev/null
-      - name: Upload the changed files
-        if: steps.diff.outputs.changed == 'true'
-        env:
-          HF_OIDC_RESOURCE: datasets/Miwa-Keita/azooKey-agentic-corpus
-        run: >-
-          hf upload "$HF_DATASET" "$RUNNER_TEMP/corpus-diff" . --repo-type dataset
-          --delete data.jsonl --delete manifest.json --delete pending.jsonl
-          --delete real-persona-chat/pending.jsonl --commit-message 'Update reading corrections'
+        run: |
+          python -m venv "$RUNNER_TEMP/hf"
+          source "$RUNNER_TEMP/hf/bin/activate"
+          pip install 'huggingface_hub==1.19.0'
+          args=()
+          if [[ -f "$RUNNER_TEMP/archive.jsonl" ]]; then args+=(--archive "$RUNNER_TEMP/archive.jsonl"); fi
+          python scripts/publish-corrections.py "$RUNNER_TEMP/policy.json" "${args[@]}"
